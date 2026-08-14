@@ -276,4 +276,61 @@ function registerPluginSkills(pluginDir) {
   return { registered, skipped };
 }
 
-module.exports = { installDsh, installDshHost, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome };
+// ── 安装转换产物（host 模式）为 DSH 宿主组合插件 ──
+// srcDir 是 mcode2dsh --host 的输出（lib/index.js + vendor/ + package.json）。
+function installDshHostPlugin(srcDir, opts = {}) {
+  const profile = opts.profile || 'web';
+  const profileDir = path.join(dshHome(), 'profiles', profile);
+  if (!fs.existsSync(profileDir)) {
+    throw new Error(`DSH profile 不存在: ${profileDir}（可选 --profile <web|cc-tui|headless>）`);
+  }
+  const entry = path.join(srcDir, 'lib', 'index.js');
+  if (!fs.existsSync(entry)) {
+    throw new Error(`srcDir 不是 host 模式转换产物（缺 lib/index.js）: ${srcDir}（请用 node core/run.js mcode2dsh <src> --out <dir> --host）`);
+  }
+  // 插件名：package.json 的 name（转换器已写为 presetId）
+  let name = path.basename(srcDir);
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(srcDir, 'package.json'), 'utf8'));
+    if (pkg && typeof pkg.name === 'string' && pkg.name.trim()) name = pkg.name.trim();
+  } catch { /* 忽略 */ }
+  const target = path.join(profileDir, 'plugins', name);
+  if (fs.existsSync(target) && !opts.force) {
+    throw new Error(`目标已存在（使用 --force 覆盖）: ${target}`);
+  }
+  fs.rmSync(target, { recursive: true, force: true });
+  fs.mkdirSync(target, { recursive: true });
+  copyDir(srcDir, target);
+  // core/ 的 CJS 隔离不需要（转换产物 lib/vendor 均为 ESM）
+
+  // patch 层：追加 insert 行（幂等）
+  const patchFile = path.join(profileDir, 'cordis.patch.yml');
+  let patchText = '';
+  if (fs.existsSync(patchFile)) patchText = fs.readFileSync(patchFile, 'utf8');
+  let patchAction = 'already-present';
+  const block =
+    '\n' +
+    '# ── mcode 转换插件: ' + name + ' (crossplug mcode2dsh --host) ─────────────────────\n' +
+    '# 宿主组合插件：所有会话可用，不依赖 agent preset。\n' +
+    '- insert:\n' +
+    '    - id: ' + name + '\n' +
+    "      name: './plugins/" + name + "/lib/index.js'\n";
+  if (!patchText.includes("id: " + name)) {
+    const header = patchText.length > 0 && !patchText.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(patchFile, header + block, 'utf8');
+    patchAction = 'appended';
+  }
+  return {
+    ok: true,
+    side: 'dsh-host',
+    profile,
+    pluginName: name,
+    target,
+    patchFile,
+    patchAction,
+    files: ['lib/index.js', 'vendor/', 'package.json', 'README.md'],
+    next: '重启 DSH 进程后生效：所有会话获得该插件的工具/命令（' + name + '）。',
+  };
+}
+
+module.exports = { installDsh, installDshHost, installDshHostPlugin, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome };

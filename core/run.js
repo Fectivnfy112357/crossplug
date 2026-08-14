@@ -16,7 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const dsh2mcode = require('./dsh2mcode.js');
 const mcode2dsh = require('./mcode2dsh.js');
-const { installDsh, installDshHost, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome } = require('./install.js');
+const { installDsh, installDshHost, installDshHostPlugin, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome } = require('./install.js');
 
 function fail(message) {
   process.stderr.write('错误: ' + message + '\n');
@@ -154,7 +154,7 @@ function main() {
       const src = a.positional[0];
       if (!src) fail('mcode2dsh 需要输入路径（extension 文件或插件包目录）');
       const out = a.flags.out || defaultOutDir(src, 'preset');
-      result = mcode2dsh.convert(path.resolve(src), path.resolve(out));
+      result = mcode2dsh.convert(path.resolve(src), path.resolve(out), { host: !!a.flags.host });
       result.ok = true;
     } else if (cmd === 'list') {
       const side = a.flags.side;
@@ -169,7 +169,10 @@ function main() {
         srcDir: a.flags.src ? path.resolve(a.flags.src) : undefined,
         force: !!a.flags.force,
       });
-      else if (side === 'dsh-host') result = installDshHost({ profile: a.flags.profile, force: !!a.flags.force });
+      else if (side === 'dsh-host') {
+        if (a.flags.src) result = installDshHostPlugin(path.resolve(a.flags.src), { profile: a.flags.profile, force: !!a.flags.force });
+        else result = installDshHost({ profile: a.flags.profile, force: !!a.flags.force });
+      }
       else fail('install 需要 --side dsh|mcode|dsh-host');
     } else {
       fail('未知命令: ' + cmd + '\n\n' + usage());

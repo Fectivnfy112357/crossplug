@@ -23,10 +23,12 @@ node bin/convert.mjs install dsh-host  # → ~/.dsh/profiles/<profile>/plugins/d
                                        #   + 在 profile 的 cordis.patch.yml 挂载，重启 DSH 后所有会话可用
 node bin/convert.mjs install mcode     # → ~/.minimax/plugins/crossplug/（MCode 插件）
                                        # + ~/.pi/agent/extensions/crossplug/（pi extension）
+node bin/convert.mjs install dsh-host --src <host模式转换产物>  # 安装转换产物为宿主组合插件
 
 # 转换（也支持 --install 一步到位）
 node bin/convert.mjs dsh2mcode <DSH preset目录|插件源码文件> --install mcode
 node bin/convert.mjs mcode2dsh <MCode插件包目录|pi extension文件> --install dsh
+node bin/convert.mjs mcode2dsh <pi extension> --host --install dsh-host   # 宿主组合插件（所有会话可用）
 
 # 查看两侧插件
 node bin/convert.mjs list
@@ -79,7 +81,7 @@ MiniMax Code 通过 `~/.minimax/settings.json` 的 `extensions` 数组加载这�
 | 输入 | 输出 |
 | --- | --- |
 | MCode 插件包目录（`plugin.json` / `.minimax-plugin/plugin.json` / `.claude-plugin/plugin.json`） | 自包含 DSH agent preset：`preset.yml` + `agent.cordis.yml`（persona 行 + `dsh-skill-filesystem` 挂载 `skills/`）+ `skills/` 复制 |
-| pi extension 文件（`.js`/`.ts`）或 pi 插件包 | 桥接 preset：`plugins/bridge.js` 用 pi-API 垫片直接调用原 extension 工厂（逻辑零移植，typebox 重写为本地垫片） |
+| pi extension 文件（`.js`/`.ts`）或 pi 插件包（含 `vendor/` 相对导入依赖） | 桥接 preset：`plugins/bridge.js` 用 pi-API 垫片直接调用原 extension 工厂（逻辑零移植，typebox 重写为本地垫片；`vendor/` 依赖与辅助文件自动复制并修正相对导入）。**加 `--host` 输出宿主组合插件**（`lib/index.js` + `vendor/`，所有会话可用、不依赖 preset 选择） |
 
 > 插件包中的 **MCP 服务器**不随 preset 迁移（DSH 侧需另行配置），报告会列出。
 
@@ -113,6 +115,7 @@ crossplug/
 ├── test/bridge-test.mjs      # pi 桥接端到端测试（13 项断言）
 ├── test/event-bridge-test.mjs # 事件桥接测试（session/event 分发 + StringEnum 往返）
 ├── test/schema-test.mjs       # StringEnum 生成/往返单测
+├── test/hindsight-roundtrip-test.mjs # hindsight 往返端到端测试（真实服务调用）
 ├── doc/
 │   ├── dsh-plugin-spec.md          # DSH 插件体系详细规范（权威事件词汇见 §9）
 │   ├── mcode-plugin-spec.md        # mcode 插件体系详细规范（mcode 侧输出）
