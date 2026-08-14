@@ -256,8 +256,8 @@ pi 启动
 | 事件 | 语义 | 关键返回/变更 | DSH 侧对应（mcode2dsh 用） |
 | --- | --- | --- | --- |
 | `project_trust` | 信任决策前（仅全局扩展） | `{trusted: "yes"\|"no"\|"undecided"}` | —（DSH 无信任层） |
-| `resources_discover` | 贡献技能/prompt/主题路径 | `{skillPaths, promptPaths, themePaths}` | `skills/change`（技能目录变更失效通知，弱对应） |
-| `session_start` | 会话启动/加载/重载 | `reason: startup\|reload\|new\|resume\|fork` | `message/send`（弱对应，人工核对） |
+| `resources_discover` | 贡献技能/prompt/主题路径 | `{skillPaths, promptPaths, themePaths}`（skillPaths 为**绝对目录**，内含 `<name>/SKILL.md`） | `skills/change`（技能目录变更失效通知，弱对应；字面量路径可静态提取挂 `customSkillDirs`，动态路径不可桥接） |
+| `session_start` | 会话启动/加载/重载 | `reason: startup\|reload\|new\|resume\|fork`（new/resume/fork 带 `previousSessionFile`） | —（无对等事件；**已废弃**旧的 `message/send` 弱对应——DSH 会话创建在 agent 工厂 setup 阶段，`system-prompt/assemble` 首轮可作弱标记） |
 | `session_info_changed` | 会话改名 | `event.name` | — |
 | `session_before_switch` | /new /resume 前 | `{cancel: true}` 可取消 | — |
 | `session_before_fork` | /fork /clone 前 | `{cancel: true}` 可取消 | — |
@@ -268,23 +268,26 @@ pi 启动
 | `before_agent_start` | 每轮 agent 循环前 | **可改 `systemPrompt` + 注入 `message`**；`event.systemPromptOptions` 结构化只读 | `system-prompt/assemble`（1:1，见 §14.3） |
 | `agent_start` / `agent_end` / `agent_settled` | 低层 run 起止 / 最终落定 | `agent_end.event.messages` | — |
 | `turn_start` / `turn_end` | 每轮（1 LLM 响应 + 工具调用） | `turn_end.event.toolResults` | `session/event`（turn/end 监听，auto-retain 触发器，1:1） |
-| `message_start` / `message_update` / `message_end` | 消息生命周期 | `message_end` 可 `{message}` 替换（须同 role） | `message/send`（消息发送，更精确的对应） |
-| `tool_execution_start` / `_update` / `_end` | 工具执行生命周期 | `toolCallId, toolName, args, result, isError` | `tools/result`（结果产生） |
+| `message_start` / `message_update` / `message_end` | 消息生命周期（user/assistant/toolResult 三类都触发；message_update 仅 assistant 流式） | `event.message`（AgentMessage：role + content 块数组 + usage 等）；`message_end` 可 **return `{message}`** 替换（须同 role） | `session/event(user/message)` / `session/event(assistant/message)`（弱；建议按 `event.message.role` 过滤：user→user/message、assistant→assistant/message、toolResult 不发） |
+| `tool_execution_start` / `_update` / `_end` | 工具执行生命周期 | `{toolCallId, toolName, args, result?, isError?}` | —（执行级事件；结果语义经 `tool_result` → `session/event(tool/result)`） |
 | `context` | 每次 LLM 调用前 | `{messages}` 可改（深拷贝） | — |
 | `before_provider_headers` | 请求头组装后 | mutate `event.headers` | — |
 | `before_provider_request` | payload 构建后、发送前 | 返回新 payload 替换 | — |
 | `after_provider_response` | 响应到达、流消费前 | `status, headers` | — |
 | `model_select` | 模型切换 | `model, previousModel, source` | `agent-preset/selected`（弱对应） |
 | `thinking_level_select` | 思维级别变化 | `level, previousLevel` | — |
-| `tool_call` | 工具执行前 | **可 block**（`{block, reason, terminate}`）；`event.input` 可变；`isToolCallEventType` 类型化 | `tools/pre-execute`（审批瀑布，语义不完全一致） |
-| `tool_result` | 工具结果产生后 | **可改 result**（content/details/isError/usage 部分补丁，middleware 链式） | `tools/result` |
+| `tool_call` | 工具执行前 | **return** `{block, reason, terminate}` 阻断（不是改 event）；**就地 mutate `event.input`** 改参数（不重新校验）；`isToolCallEventType("name", event)` 类型化；字段 `{toolCallId, toolName, input}` | `session/event(tool/call)`（弱/只读；DSH 是 append-only 日志，pi 的 block/input 改写不生效） |
+| `tool_result` | 工具结果产生后 | **middleware 链式 return 部分补丁**（`{content?, details?, isError?, usage?}`，省略保持现值）；字段 `{toolCallId, toolName, input, content, details, isError, usage?}` | `session/event(tool/result)`（弱/只读；pi 的结果改写不生效；DSH payload 无 callId/name，从 `data.message` 回溯） |
 | `user_bash` | 用户 `!`/`!!` 命令 | 可拦截 / 自定义 operations / 直接返回结果 | — |
 | `input` | 用户输入（命令检查后、技能/模板展开前） | `continue \| transform \| handled` | `command/run` 前的输入（弱对应） |
 | `command/run`、`command/done`（DSH 侧） | 命令生命周期日志 | — | **pi 无命令生命周期事件**；扩展命令直接执行 handler |
 
-> 转换注意：pi 事件远多于 DSH。mcode2dsh 桥接时 `pi.on()` 中**只有可 1:1 对应的事件**
-> （`before_agent_start` → `system-prompt/assemble`、`turn_end` → `session/event`）会真正桥接，
-> 其余事件记录为"能力丢失，逻辑保留在 vendor 文件"（见 §14.3）。
+> 转换注意：pi 事件远多于 DSH。mcode2dsh 桥接时 `pi.on()` 收集 **7 个事件**并分发：
+> ① `before_agent_start` → `system-prompt/assemble`（1:1，systemPrompt 增补）；
+> ② `turn_end` / `turn_start` / `tool_call` / `tool_result` / `message_start` / `message_end`
+> → `session/event` 子事件（弱/只读转发；pi 的 block（tool_call）与结果改写（tool_result）能力不生效）。
+> 其余事件记录为"能力丢失，逻辑保留在 vendor 文件"。事件字段的 mcode 侧精确形状见
+> `event-mapping-questions.md`（已回填 2026-08-15）。
 
 ---
 
@@ -664,7 +667,9 @@ crossplug 生成的 `mcp-server.js` 用 vendor 加载原插件 + 模拟 ctx 收�
 | `session/event`(compaction/start, compaction/end) | `session_before_compact` / `session_compact` | 概念对应 | 报告标注 |
 | `session/event`(command/run, command/done) | —（pi 无命令生命周期事件） | 丢失 | 报告标注 |
 
-> 待确认项（pi 侧 event 字段形状、注入方式等）见 `event-mapping-questions.md`。
+> 事件字段的 mcode 侧精确形状（before_agent_start 返回方式、turn_end/tool_call/tool_result/message_* 字段、
+> block/改写返回语义、resources_discover 路径格式）已由 mcode 侧查询 pi 官方文档与类型定义回填，
+> 见 `event-mapping-questions.md`（2026-08-15）。矩阵与 dsh-plugin-spec.md §9.3 一致（2026-08-15 复核）。
 
 ### 15.4 桥接器能力边界（mcode2dsh bridge.js）
 
@@ -673,7 +678,7 @@ crossplug 生成的 `mcp-server.js` 用 vendor 加载原插件 + 模拟 ctx 收�
 | `registerTool` | `ctx.tools.register` | 参数 schema 鸭子转换（typebox 大写 type 字段 → JSON Schema）；输出经 `output.render` |
 | `registerCommand` | `ctx.commands.register` | handler 包装为 CommandResult（success/error） |
 | `registerShortcut` / `registerFlag` / `registerProvider` / `appendEntry` | — | 安全空操作（warnOnce 记录） |
-| `pi.on(event)` | — | 仅 `before_agent_start` / `turn_end` 桥接；其余跳过（逻辑保留在 vendor） |
+| `pi.on(event)` | — | 收集 **7 个事件**分发：`before_agent_start` → `system-prompt/assemble`（1:1）；`turn_end`/`turn_start`/`tool_call`/`tool_result`/`message_start`/`message_end` → `session/event` 子事件（弱/只读）；其余跳过（逻辑保留在 vendor） |
 | `ctx.ui` | — | 最小垫片（notify/setStatus/setWidget → 日志；confirm/input/select → 默认值/空；custom → 空操作） |
 | `execute` 内引用的 pi 运行时 API | — | 垫片最小实现，复杂交互需人工移植 |
 | typebox schema | — | 本地垫片 `vendor/typebox-shim.js`（运行时对象形态与 typebox 一致） |

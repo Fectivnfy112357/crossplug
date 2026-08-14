@@ -76,9 +76,19 @@ assert(globalThis.__bridgeTest.turns === 1, 'turn/end → pi turn_end handler �
 
 await dshListeners['session/event'][0]({ id: 's1' }, { type: 'tool/call', seq: 2, time: Date.now(), data: { turn: 3, step: 0, callId: 'c1', name: 'demo', arguments: '{"q":"x"}' } });
 assert(globalThis.__bridgeTest.toolCalls === 1, 'tool/call → pi tool_call handler 已触发（toolCalls=' + globalThis.__bridgeTest.toolCalls + '）');
+const lastCall = globalThis.__bridgeTest.lastToolCall;
+assert(
+  lastCall && lastCall.toolCallId === 'c1' && lastCall.toolName === 'demo' && JSON.stringify(lastCall.input) === JSON.stringify({ q: 'x' }),
+  'tool_call 事件对象对齐 pi ToolCallEvent（{toolCallId, toolName, input}，input 为解析后对象）',
+);
 
-await dshListeners['session/event'][0]({ id: 's1' }, { type: 'tool/result', seq: 3, time: Date.now(), data: { turn: 3, step: 0, message: { role: 'tool', content: [{ type: 'text', text: 'ok' }] } } });
+await dshListeners['session/event'][0]({ id: 's1' }, { type: 'tool/result', seq: 3, time: Date.now(), data: { turn: 3, step: 0, message: { role: 'tool', callId: 'c1', name: 'demo', content: [{ type: 'text', text: 'ok' }], isError: false } } });
 assert(globalThis.__bridgeTest.toolResults === 1, 'tool/result → pi tool_result handler 已触发（toolResults=' + globalThis.__bridgeTest.toolResults + '）');
+const lastRes = globalThis.__bridgeTest.lastToolResult;
+assert(
+  lastRes && lastRes.toolCallId === 'c1' && lastRes.toolName === 'demo' && lastRes.isError === false && Array.isArray(lastRes.content) && lastRes.content[0].text === 'ok',
+  'tool_result 事件对象对齐 pi ToolResultEvent（{toolCallId, toolName, content, isError}，从 message 回溯）',
+);
 
 // 无关事件不误触发
 await dshListeners['session/event'][0]({ id: 's1' }, { type: 'todo/write', seq: 4, time: Date.now(), data: { todos: [] } });

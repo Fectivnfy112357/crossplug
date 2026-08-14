@@ -565,7 +565,8 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
         lines.push(`    if (!handlers.length) return;`);
         lines.push(`    // DSH session/event handler 收到 (session, event)，按 event.type === "turn/end" 过滤`);
         lines.push(`    const mockSession = { id: "bridged", deriveMessages: () => [] };`);
-        lines.push(`    const dshEvent = { type: "turn/end", seq: 0, time: Date.now(), data: { turn: 0, reason: { kind: "completed" } } };`);
+        lines.push(`    // Q2 答复：pi turn_end 事件含 turnIndex（轮次序号），传给 DSH turn/end 的 data.turn`);
+        lines.push(`    const dshEvent = { type: "turn/end", seq: 0, time: Date.now(), data: { turn: (event && event.turnIndex !== undefined) ? event.turnIndex : 0, reason: { kind: "completed" } } };`);
         lines.push(`    for (const handler of handlers) {`);
         lines.push(`      try {`);
         lines.push(`        await handler(mockSession, dshEvent);`);

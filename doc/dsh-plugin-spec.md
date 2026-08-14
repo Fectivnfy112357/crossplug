@@ -532,7 +532,7 @@ DSH 事件分两类（2026-08-14 对照部署源码 `@deepseek-ai/dsh-session/li
 > 转换器保留旧名为 deprecated 兼容别名（见 `core/dsh2mcode.js` EVENT_MAP）。
 > 未知事件在 dsh2mcode 中标记为"丢失能力"（桩 + 报告说明）。
 >
-> 事件语义的待确认项（pi 侧 event 字段形状等）见 [`event-mapping-questions.md`](event-mapping-questions.md)，由 mcode 侧查询后回填。
+> 事件语义的待确认项见 [`event-mapping-questions.md`](event-mapping-questions.md)——**2026-08-15 已由 mcode 侧全部回填**（Q1–Q8，含 pi 事件字段结构与行为；实现已按答复对齐，见 `core/dsh2mcode.js` / `core/mcode2dsh.js`）。
 
 ---
 

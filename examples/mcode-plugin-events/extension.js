@@ -30,10 +30,12 @@ export default function (pi) {
   pi.on("tool_call", async (event, _ctx) => {
     globalThis.__bridgeTest = globalThis.__bridgeTest || { turns: 0, toolCalls: 0, toolResults: 0 };
     globalThis.__bridgeTest.toolCalls += 1;
+    globalThis.__bridgeTest.lastToolCall = { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input };
   });
 
   pi.on("tool_result", async (event, _ctx) => {
     globalThis.__bridgeTest = globalThis.__bridgeTest || { turns: 0, toolCalls: 0, toolResults: 0 };
     globalThis.__bridgeTest.toolResults += 1;
+    globalThis.__bridgeTest.lastToolResult = { toolCallId: event.toolCallId, toolName: event.toolName, content: event.content, isError: event.isError };
   });
 }

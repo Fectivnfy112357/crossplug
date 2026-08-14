@@ -427,19 +427,32 @@ export default {
               } else if (type === 'turn/start') {
                 await fire('turn_start', { turnIndex: data.turn !== undefined ? data.turn : 0 });
               } else if (type === 'tool/call') {
-                // DSH arguments 是模型原始 JSON 字符串；pi 侧 event.input 为解析后对象（形状为桥接推测，见 doc/event-mapping-questions.md）
-                let args = data.arguments;
-                if (typeof args === 'string') { try { args = JSON.parse(args); } catch { /* 保留原文 */ } }
-                await fire('tool_call', { toolCallId: data.callId, toolName: data.name, args, input: args });
+                // pi ToolCallEvent：{ type, toolCallId, toolName, input }（Q3 已确认）
+                // DSH arguments 是模型原始 JSON 字符串 → 解析后赋给 input
+                let input = data.arguments;
+                if (typeof input === 'string') { try { input = JSON.parse(input); } catch { /* 保留原文 */ } }
+                await fire('tool_call', { type: 'tool_call', toolCallId: data.callId, toolName: data.name, input });
               } else if (type === 'tool/result') {
+                // pi ToolResultEvent：{ type, toolCallId, toolName, input, content, details?, isError, usage? }（Q4 已确认）
                 // DSH tool/result payload 无 callId/name（{turn, step, message, error?, meta?}）——
-                // 尝试从 message 内嵌字段回溯，取不到则 undefined（见 doc/event-mapping-questions.md Q4）
+                // 从 message（ToolResultMessage，含 callId?/name?/content/details/isError）回溯（Q4 补充答复确认方向正确）
                 const msg = data.message || {};
-                await fire('tool_result', { toolCallId: msg.callId, toolName: msg.name, result: msg });
+                await fire('tool_result', {
+                  type: 'tool_result',
+                  toolCallId: msg.callId,
+                  toolName: msg.name,
+                  input: {},
+                  content: msg.content,
+                  details: msg.details,
+                  isError: msg.isError,
+                  usage: msg.usage,
+                });
               } else if (type === 'user/message') {
-                await fire('message_start', { message: data, role: 'user' });
+                // pi MessageStartEvent：{ type, message: AgentMessage }（Q5 已确认）；
+                // DSH user/message 本身即用户消息，天然对应 pi 的 user 角色
+                await fire('message_start', { type: 'message_start', message: data });
               } else if (type === 'assistant/message') {
-                await fire('message_end', { message: data.message, role: 'assistant' });
+                await fire('message_end', { type: 'message_end', message: data.message });
               }
             });
             log('事件桥接: session/event ← turn_end/turn_start/tool_call/tool_result/message_start/message_end');
