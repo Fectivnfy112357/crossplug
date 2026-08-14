@@ -58,8 +58,9 @@ node "<插件目录>/core/run.js" mcode2dsh <MCode插件包目录|pi extension�
 ```
 
 （pi extension 方式另提供 `/convert-dsh` / `/convert-mcode` / `/convert-list` 命令。
-MiniMax Code 通过 `~/.minimax/settings.json` 的 `extensions` 数组加载这些 extension——
-`install mcode` 时由安装器自动写入该数组（见 `core/install.js`），扩展即可跨会话常驻。）
+⚠️ **2026-08-15 实证**（mcode-plugin-spec.md §1.1）：mcode CLI **不加载 pi extension**，
+`~/.minimax/settings.json` 的 `extensions` 数组是死配置——`install mcode` 不再写入（`--pi-settings` 显式开启，仅独立 pi CLI 场景）。
+**mcode CLI 用户侧唯一生效的扩展机制是 agent-plugins 插件包**（`~/.minimax/plugins/<name>/` 的 MCP 服务器与 skills）。）
 
 ---
 

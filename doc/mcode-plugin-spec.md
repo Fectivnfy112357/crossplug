@@ -5,38 +5,53 @@
 > agent-plugins 插件包格式与校验规则，供 `mcode2dsh` / `dsh2mcode` 转换逻辑对照，
 > 也供插件开发者直接查阅。与 `dsh-plugin-spec.md`（DSH 侧）互为镜像。
 >
-> **信息来源**（均为权威一手素材，2026-08-14 收集）：
-> - 官方引擎文档 `@earendil-works/pi-coding-agent/docs/extensions.md`（2336+ 行，mcode 运行时内核的权威描述）
-> - MiniMax Code 程序本体 `D:\programming\ides\MiniMax Code\`：
->   `resources/app.asar`（431MB）内嵌 `pi-coding-agent`（101 处引用）、`@earendil-works`（602 处），
->   `app.asar.unpacked/node_modules/@earendil-works/pi-tui` 直接以依赖存在 —— mcode 与 pi 同源的硬证据
-> - 本机实况 `~/.minimax/`（settings.json 的 extensions 数组、plugins/、skills/）与 `~/.pi/agent/extensions/`
+> **信息来源**：
+> - 官方引擎文档 `@earendil-works/pi-coding-agent/docs/extensions.md`（2336+ 行）——**pi 侧**权威描述，见 §1.1 关于适用范围的更正
+> - 当前会话实证（2026-08-15，mcode CLI `C:\Users\32115\.minimax-code\node_modules\@minimax-ai\code\cli.js`，22.7MB 单文件 bundle，内嵌 pi-coding-agent v0.79.1 代码）：反汇编检索 `loadExtensions` / `discoverAndLoadExtensions` / `extensionPaths` / `before_agent_start` 全部 NOT FOUND
+> - MiniMax Code 桌面端 `D:\programming\ides\MiniMax Code\resources\app.asar`（431MB）——**仅作参考，与本会话（CLI）无加载关系**
+> - 本机实况 `~/.minimax/`（settings.json、plugins/、agents/、skills/、hooks/ 实测）与 `~/.pi/agent/extensions/`
 > - crossplug 项目 `core/`（yaml.js / mapping.js / extract.js / schema.js / install.js / dsh2mcode.js / mcode2dsh.js）
 > - crossplug 项目 `adapters/mcode/`（extension.js + plugin.json + skills/convert-plugin）与 `out/` 转换产物实况
-> - 本会话（Mavis）运行环境：MiniMax Code 通过 `~/.minimax/settings.json` 的 `extensions` 数组加载
->   `~/.pi/agent/extensions/*/extension.js`，即本文所述 pi extension 机制
+
+> **⚠️ 实证更正（2026-08-15）**：本文档 **2026-08-14 版的核心前提已被推翻**。
+> 旧版断言"mcode 是 pi 的发行版，通过 `~/.minimax/settings.json` 的 `extensions` 数组加载
+> `~/.pi/agent/extensions/*/extension.js`"——**错误**。实证结论：
+> 1. **mcode CLI 不加载任何 pi extension**（`~/.pi/agent/extensions/*`、`~/.pi/agent/settings.json`、
+>    `~/.minimax/settings.json` 的 extensions 数组均无消费逻辑；cli.js 全文无 pi 扩展加载器）。
+> 2. **mcode CLI 用户侧真实生效的扩展机制只有 agent-plugins 插件包**（`~/.minimax/plugins/<name>/`
+>    的 `plugin.json` + `mcp.json` + MCP stdio 服务器）——hindsight-client 的 MCP 工具（recall）可用的原因。
+> 3. mcode CLI 自带两套**事件**机制，但均有边界：
+>    - extension API hook 白名单 `["turn_start","turn_end","on_history_changed","before_llm_call","after_llm_call","before_tool_call","after_tool_call","on_step_end"]`（cli.js @8820）——**只能 product 代码内注册**（如 `local-v1-user-hooks`），用户无磁盘级注册入口。
+>    - Claude Code 兼容 `hooks.json`：解析白名单 8 事件（SessionStart/SessionEnd/UserPromptSubmit/PreToolUse/PostToolUse/MessageComplete/StreamChunk/StreamChunkThreshold，@19600390），但**运行时真实 execute 调用点只有 PreToolUse / PostToolUse**（@19624027/@19624546）；加载目录 `<dataDir>/hooks/` + `<dataDir>/agents/<agent>/hooks/`，hook 为 command 型脚本（不能调 LLM 做语义判断）。
+> 4. **pi extension 事件（before_agent_start / turn_start / turn_end / …）在 mcode CLI 下不可用**，
+>    §5/§15 的事件词汇均为 pi 侧语义；`dsh2mcode` 若只输出 pi extension 包，在 mcode CLI 下**不生效**，
+>    必须输出 agent-plugins MCP 包（见 §13/§15.2）。
 
 ---
 
 ## 1. 总体架构
 
-### 1.1 mcode 与 pi 的关系：发行版与内核
+### 1.1 mcode 与 pi 的关系：代码同源，运行时独立（实证更正）
 
-**mcode（MiniMax Code）是 pi（`@earendil-works/pi-coding-agent`）的发行版**，不是独立实现。
+**mcode CLI 不是 pi 的"发行版"，不加载 pi extension**。代码同源 ≠ 加载机制相同。
 
 | 证据 | 位置 |
 | --- | --- |
-| 程序本体内嵌 pi | `MiniMax Code\resources\app.asar` 含 `pi-coding-agent` / `@earendil-works`；`app.asar.unpacked\node_modules\@earendil-works\pi-tui` |
-| 扩展加载即 pi 机制 | `~/.minimax/settings.json` 的 `extensions` 数组直接引用 `~/.pi/agent/extensions/<name>/extension.js`（本机实况：convert-bridge / crossplug / hindsight-client） |
-| 插件/技能格式同源 | 工具注册 `pi.registerTool`、命令 `pi.registerCommand`、事件 `pi.on`、`SKILL.md` frontmatter 均与 pi 一致 |
+| cli.js 单文件 bundle 内嵌 pi-coding-agent v0.79.1 代码 | `C:\Users\32115\.minimax-code\node_modules\@minimax-ai\code\cli.js`（22.7MB，本会话宿主） |
+| **无 pi extension 加载器** | cli.js 内 `loadExtensions` / `createExtensionAPI` / `discoverAndLoadExtensions` / `extensionPaths` / `before_agent_start` 全部 NOT FOUND |
+| **无 `~/.pi/agent/settings.json` 消费** | 无 `agent/extensions` 路径读取逻辑 |
+| **无 `~/.minimax/settings.json` extensions 数组消费** | cli.js 全文 `settings.json` 仅出现在 shell 提示字符串（@8107829），扩展字段无人读取 |
+| mcode 自带 extension 体系 | `Registry.initExtensions` + `createExtensionApi` = `{registerTool, contributeSystemPrompt, contributeUserPromptPrefix, registerReminderProvider, on(hook)}`；hook 白名单见文首更正；`normalExtensions` 来自 product 侧代码注册（@21000426 `local-v1-user-hooks`、@22128016），**无用户磁盘注册入口** |
+| mcode 自带 hooks.json 机制 | Claude Code 兼容格式（`hook-config-parser` @19600390），但运行时仅 PreToolUse/PostToolUse 真实触发（@19624027/@19624546） |
 
-因此：**pi 官方文档就是 mcode 的底层引擎文档**；`extensions.md` 描述的一切
-（扩展、事件、工具、ctx.ui）在 mcode 中同样成立。DSH 侧规范第 9 节的事件表右列
-（"pi 侧对应"）也以 pi 为 mcode 的代称，两侧口径一致。
+结论：**pi 官方文档（extensions.md）描述的是 pi 侧语义，仅作为转换器"输入格式"的参考
+（mcode2dsh 的输入源仍是 pi extension 文件）；它不描述 mcode CLI 实际执行的能力**。
+DSH 侧规范第 9 节事件表右列的"pi 侧对应"也仅指 pi 语义，不代表 mcode CLI 会触发这些事件。
 
 ### 1.2 扩展模型（Extension Model）
 
-与 DSH 的 Cordis"插件行 + 组合文件"不同，mcode 的插件是**一个导出工厂函数的模块**：
+与 DSH 的 Cordis"插件行 + 组合文件"不同，**pi extension（及 mcode 内嵌的 product extension）
+是一个导出工厂函数的模块**（示例为 pi 侧语法；mcode CLI 用户侧不加载此类文件，见 §1.1 更正）：
 
 ```ts
 // ~/.pi/agent/extensions/my-ext/index.ts
@@ -52,37 +67,46 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-能力分类（"一切能力来自哪里"的判据）：
+能力分类（"一切能力来自哪里"的判据）——**按 mcode CLI 实证**：
 
 | 平面 | 归属 | 内容 | 生命周期 |
 | --- | --- | --- | --- |
 | **内置能力** | 运行时自带 | read / write / edit / bash / grep / find / ls 等内置工具、斜杠命令（/model、/settings…）、技能/模板/prompt 加载 | 进程级 |
-| **扩展（extension）** | 用户/项目 | `pi.registerTool` / `pi.registerCommand` / `pi.on` / `registerProvider` 等注册的一切 | 加载时注册；`/reload` 热重载；会话切换（/new /resume /fork）时重绑 |
-| **插件包（agent-plugins）** | MCode 插件市场 | `plugin.json`（manifest）+ `skills/` + 可选 `mcp.json`，经 `/plugins` → Local 安装到 `~/.minimax/plugins/<name>/` | 安装/启用/停用由 MCode 管理 |
+| **插件包（agent-plugins）** | MCode 插件市场 | `plugin.json`（manifest）+ `skills/` + `mcp.json`（MCP 服务器声明），经 `/plugins` → Local 安装到 `~/.minimax/plugins/<name>/`。**mcode CLI 用户侧唯一真实生效的扩展机制**（MCP stdio 通道） | 安装/启用/停用由 MCode 管理 |
+| **product 代码注册的 extension** | 运行时内置 | `createExtensionApi` 注册的工具/钩子（如 `local-v1-user-hooks` 桥接 hooks.json 的 PreToolUse/PostToolUse）；**用户无磁盘级注册入口** | 进程级 |
+| **hooks.json（Claude Code 兼容）** | 用户/项目 | `<dataDir>/hooks/hooks.json` + `<dataDir>/agents/<agent>/hooks/hooks.json`，command 型脚本；**仅 PreToolUse / PostToolUse 真实触发** | 启动时加载 |
+| ~~**pi extension**~~ | ~~用户/项目~~ | ~~`pi.registerTool` / `pi.registerCommand` / `pi.on` 等注册的一切~~ | ~~加载时注册；`/reload` 热重载~~ **mcode CLI 不加载，全部不生效** |
 
-三者叠加构成会话可见能力：扩展注册的工具进 `pi.getAllTools()`；插件包主要贡献技能与
-MCP 服务器；内置工具可被同名扩展工具覆盖。
+> **pi extension 平面已从 mcode CLI 能力表中删除**。2026-08-14 版将扩展注册进
+> `pi.getAllTools()` 的描述仅对 pi 运行时成立，mcode CLI 无此加载路径。
 
-### 1.3 加载与发现
+### 1.3 加载与发现（实证更正）
 
-- 扩展自动发现位置（**`/reload` 可热重载**）：
+**pi extension 的自动发现位置在 mcode CLI 下不适用**（`~/.pi/agent/extensions/*`、`.pi/extensions/*`
+、`~/.minimax/settings.json` 的 extensions/packages 数组均无加载器）。以下表格保留仅作
+**pi 侧语义参考**（mcode2dsh 的输入格式仍是 pi extension 文件），不代表 mcode CLI 会加载：
 
-| 位置 | 作用域 |
+| 位置（pi 侧） | 作用域 |
 | --- | --- |
 | `~/.pi/agent/extensions/*.ts` / `*.js` | 全局（所有项目） |
 | `~/.pi/agent/extensions/*/index.ts` / `index.js` | 全局（子目录包） |
 | `.pi/extensions/*.ts` / `*.js` | 项目本地（仅项目被信任后加载） |
 | `.pi/extensions/*/index.ts` / `index.js` | 项目本地（子目录包） |
 
-- 额外路径：`settings.json` 的 `extensions` 数组（mcode 即用此机制，
-  crossplug 安装器也写入此数组）与 `packages` 数组（npm/git 包）。
-- 加载器：jiti（TS 免编译直接加载）；工厂可同步或 async（async 在
-  `session_start` / `resources_discover` / provider 注册 flush 前 await 完成）。
-- 安全：扩展以**完整系统权限**运行，可执行任意代码——只安装可信来源；
-  项目本地 `.pi/extensions` 仅在项目被信任后加载（`project_trust` 事件可干预）。
-- 生命周期约束：工厂可能运行在从不启动会话的调用（invocation）里，**不得从工厂直接
+**mcode CLI 实际生效的加载路径**：
+
+| 机制 | 位置 | 说明 |
+| --- | --- | --- |
+| agent-plugins 插件包 | `~/.minimax/plugins/<name>/` | `plugin.json` + `skills/` + `mcp.json`；MCP 服务器经 stdio 通道加载，**这是用户侧工具/技能的唯一生效路径**（实证：hindsight-client recall 可用） |
+| hooks.json（Claude Code 兼容） | `<dataDir>/hooks/hooks.json`、`<dataDir>/agents/<agent>/hooks/hooks.json`（dataDir 默认 `~/.minimax`） | command 型脚本；**运行时仅 PreToolUse / PostToolUse 触发**（@19624027/@19624546）；实测两目录当前均不存在，机制未被使用 |
+| product 代码内 extension | 运行时内嵌 | `normalExtensions`（@21000426 `local-v1-user-hooks` 等）；plugin.json 的 `extensions` 字段仅校验不执行（`MANIFEST_EXTENSIONS_IGNORED` @21260934） |
+
+- ~~额外路径：`settings.json` 的 `extensions` 数组（mcode 即用此机制，crossplug 安装器也写入此数组）与 `packages` 数组（npm/git 包）。~~ **mcode CLI 无此消费逻辑。**
+- 加载器：~~jiti（TS 免编译直接加载）~~ 仅 pi 侧；mcode CLI 无 TS 扩展加载器。
+- 安全：~~扩展以完整系统权限运行~~ 仅 pi 侧；mcode CLI 的插件包能力经 MCP 服务器进程暴露。
+- 生命周期约束（pi 侧）：工厂可能运行在从不启动会话的调用（invocation）里，**不得从工厂直接
   启动后台资源**（进程/ socket / watcher / timer）；延迟到 `session_start` 或具体
-  命令/工具/事件里启动，并用幂等的 `session_shutdown` handler 清理。
+  命令/工具/事件里启动，并用幂等的 `session_shutdown` handler 清理。**mcode CLI 侧暂无等价文档化约束**。
 
 ---
 
@@ -92,10 +116,11 @@ MCP 服务器；内置工具可被同名扩展工具覆盖。
 
 | 路径 | 内容 |
 | --- | --- |
-| `settings.json` | **扩展加载清单**：`extensions` 数组（绝对路径的 extension.js）、`packages` 数组；本机实况含 convert-bridge / crossplug / hindsight-client |
-| `plugins/` | **agent-plugins 插件目录**：每个插件一个子目录（`plugin.json` + `skills/` + 可选 `mcp.json`），`/plugins` → Local 标签页可见、可安装/启用 |
+| `settings.json` | **⚠️ 不再视为扩展加载清单**（2026-08-15 实证：cli.js 无消费逻辑，`extensions` 数组是死配置）。本机实况残留 3 条 pi extension.js 路径（convert-bridge / crossplug / hindsight-client），**均未生效** |
+| `plugins/` | **agent-plugins 插件目录**：每个插件一个子目录（`plugin.json` + `skills/` + `mcp.json`），`/plugins` → Local 标签页可见、可安装/启用；**mcode CLI 用户侧唯一真实生效的扩展机制（MCP stdio）** |
 | `skills/` | 用户级技能根；MCode 会把每个技能目录注册为**斜杠命令**（`/技能名`），技能作为消息交给 agent 执行 |
-| `agents/` | 本机 agent 配置（mavis 等）与内存 |
+| `agents/` | 本机 agent 配置（mavis 等）与内存；`agents/<name>/hooks/` 是 hooks.json 候选加载目录（实测不存在） |
+| `hooks/` | hooks.json 全局候选目录（Claude Code 兼容；**实测不存在**，机制未被使用） |
 | `mcp/`、`mcp.json` | MCP 服务器配置 |
 | `v2/` | 运行时数据（sessions、sqlite、plugin-cache 等） |
 | `access-control.yaml`、`config.yaml` 等 | 权限与配置 |
@@ -104,13 +129,15 @@ MCP 服务器；内置工具可被同名扩展工具覆盖。
 
 | 路径 | 内容 |
 | --- | --- |
-| `~/.pi/agent/extensions/` | 全局扩展目录（见 1.3） |
-| `~/.pi/agent/...` | pi 的 agent 配置（mcode 复用） |
+| `~/.pi/agent/extensions/` | 全局扩展目录（**pi 侧语义；mcode CLI 不加载，2026-08-15 实证**） |
+| `~/.pi/agent/...` | pi 的 agent 配置（mcode CLI 不消费） |
 
-> **转换意义**：crossplug 的 mcode 安装器（`core/install.js`）同时写两个位置——
-> ① 插件包装到 `~/.minimax/plugins/<name>/`（MCode `/plugins` Local 可见）；
+> **转换意义（实证更正）**：crossplug 的 mcode 安装器（`core/install.js`）此前同时写两个位置——
+> ① 插件包装到 `~/.minimax/plugins/<name>/`（MCode `/plugins` Local 可见）——**这条有效**；
 > ② extension.js 装到 `~/.pi/agent/extensions/<name>/` **并把绝对路径写入
-> `~/.minimax/settings.json` 的 `extensions` 数组**（MCode 实际加载的清单）。
+> `~/.minimax/settings.json` 的 `extensions` 数组**——**这条无效**（mcode CLI 无消费逻辑）。
+> 因此 hindsight-client 的 MCP 工具（recall）可用，而事件桥接（before_agent_start / turn_end）不生效。
+> **安装器应停止写入 ② 死配置；转换输出以 agent-plugins MCP 包为准**（见 §15.2）。
 
 ### 2.3 共享技能根（`~/.agents`，即 `$DSH_AGENTS_HOME` 同源）
 
@@ -120,11 +147,19 @@ MCP 服务器；内置工具可被同名扩展工具覆盖。
 ### 2.4 项目本地
 
 `.pi/extensions/`（项目扩展）、`.pi/skills`（项目技能）、`.pi/prompts`、`.pi/themes`。
-项目本地资源仅在项目被信任后生效（`project_trust`）。
+项目本地资源仅在项目被信任后生效（`project_trust`）。—— **pi 侧语义；mcode CLI 无 `.pi` 项目目录消费**。
 
 ---
 
 ## 3. 扩展（extension）规范
+
+> **⚠️ 适用范围（2026-08-15 实证更正）**：**§3–§12 描述的均为 pi extension 规范**——
+> `pi.*` API、事件、工具、命令、ctx.ui 等。这些内容在 **pi 运行时**（mcode2dsh 的
+> **输入格式**来源）成立，但 **mcode CLI 不加载 pi extension**，因此 §3–§12 中
+> "扩展" 相关机制在 mcode CLI 下**全部不生效**。转换器的正确姿势：
+> 把 pi extension 的**能力**（工具/命令/skills）转换为 §13 的 agent-plugins MCP 包，
+> 而非期望 mcode CLI 加载 pi extension 文件。
+> 本规范保留 §3–§12 作输入解析与能力映射的参考。
 
 ### 3.1 模块形态
 
@@ -171,6 +206,9 @@ export default async function (pi: ExtensionAPI) { ... }  // 异步：startup �
 
 ### 3.4 热重载与生命周期
 
+> ⚠️ **pi 侧语义**：mcode CLI 无扩展加载器，无 `/reload` 热重载扩展的机制
+> （`local-v1-user-hooks` 等 product 扩展随进程常驻）。以下仅适用于 pi 运行时。
+
 - 自动发现位置的扩展可 `/reload` 热重载（`session_shutdown` → 资源重载 →
   `session_start { reason: "reload" }` + `resources_discover { reason: "reload" }`）。
 - 会话切换（`/new` `/resume` `/fork` `/clone`）触发旧扩展实例 `session_shutdown`、
@@ -211,7 +249,12 @@ export default async function (pi: ExtensionAPI) { ... }  // 异步：startup �
 
 ## 5. 事件表
 
-### 5.1 生命周期总览
+> **⚠️ 实证更正（2026-08-15）**：**§5 全部为 pi 侧事件词汇**（`before_agent_start`、
+> `turn_start`、`turn_end`、`message_*`、`tool_call`、`tool_result` 等），在 **mcode CLI 下不触发**——
+> cli.js 无 pi 扩展加载器，这些事件无任何可注入的扩展订阅者。
+> **mcode CLI 自身的事件机制**见 §5.3（extension hook 白名单 + hooks.json，均与 pi 词汇不同）。
+
+### 5.0 pi 侧生命周期总览（仅 pi 运行时；mcode CLI 不加载 pi extension）
 
 ```
 pi 启动
@@ -251,7 +294,7 @@ pi 启动
 /model → thinking_level_select → model_select
 ```
 
-### 5.2 事件全表与 DSH 对应（转换用）
+### 5.2 事件全表与 DSH 对应（转换用）—— **pi 侧语义**
 
 | 事件 | 语义 | 关键返回/变更 | DSH 侧对应（mcode2dsh 用） |
 | --- | --- | --- | --- |
@@ -288,6 +331,45 @@ pi 启动
 > → `session/event` 子事件（弱/只读转发；pi 的 block（tool_call）与结果改写（tool_result）能力不生效）。
 > 其余事件记录为"能力丢失，逻辑保留在 vendor 文件"。事件字段的 mcode 侧精确形状见
 > `event-mapping-questions.md`（已回填 2026-08-15）。
+>
+> ⚠️ 上述桥接的**目标运行时是 pi / DSH**，不是 mcode CLI。**mcode CLI 下这些事件无消费者**。
+
+### 5.3 mcode CLI 实际事件机制（2026-08-15 实证）
+
+mcode CLI 有两套事件机制，与 pi 词汇完全不同，且**用户侧注册入口受限**：
+
+#### 5.3.1 extension API hooks（product 代码内注册）
+
+`Registry.initExtensions` + `createExtensionApi`（cli.js @20674172/@20675798），
+hook 白名单 **`["turn_start","turn_end","on_history_changed","before_llm_call","after_llm_call","before_tool_call","after_tool_call","on_step_end"]`**（@8820），
+扩展 API 面为 `{registerTool, contributeSystemPrompt, contributeUserPromptPrefix, registerReminderProvider, on(hook)}`。
+
+| 事实 | 位置 |
+| --- | --- |
+| hook 白名单 | @8820 |
+| `createExtensionApi` | @20675798 |
+| `initExtensions` | @20674172 |
+| extension 组装 `B9t({base: t.normalExtensions ?? []})` → `xCi` → `KCi` | @20680398 / @21940841 / @21971726 |
+| `normalExtensions` 来自 product 侧（`local-v1-user-hooks` 等） | @21000426 / @22128016 |
+| plugin.json 的 `extensions` 字段仅校验、不执行 JS extension | `MANIFEST_EXTENSIONS_IGNORED` @21260934 |
+
+**用户无法从磁盘注册此类 extension**（无加载器、无配置入口）——这是"自动注入记忆"
+（before_agent_start 等价物）在 mcode CLI 下不可行的根因之一。
+
+#### 5.3.2 hooks.json（Claude Code 兼容，command 型脚本）
+
+`hook-config-parser`（@19600390）白名单：`SessionStart|SessionEnd|UserPromptSubmit|PreToolUse|PostToolUse|MessageComplete|StreamChunk|StreamChunkThreshold`。
+加载目录：`<dataDir>/hooks/` + `<dataDir>/agents/<agent>/hooks/`（dataDir 默认 `~/.minimax`，@19607613 `loadHooks`）。
+**但运行时真实的 `execute` 调用点只有 `PreToolUse`（@19624027，工具调用前可改 toolArgs/阻断）与 `PostToolUse`（@19624546，可改 toolResult）**；
+`SessionStart`/`UserPromptSubmit`/`MessageComplete` 等仅存在于解析器白名单，会话流程从未触发（全 bundle 检索无 execute 调用点）。
+
+hook 形态为 command 型脚本（`{command, cwd, timeout}`，@19622529 `ccJsonHandlerFactory`），
+**不能调 LLM 做语义判断**——无法实现 pi `before_agent_start` 的 systemPrompt 注入语义
+或 `turn_end` 的 auto-retain 语义。可用场景：PreToolUse 做工具级守卫/改写、PostToolUse 做结果改写。
+
+> **结论**：mcode CLI 目前**没有**用户可写的"会话级/turn 级"事件注入入口。
+> 自动注入记忆在 mcode CLI 下不可行；hooks.json 只能提供工具调用级（PreToolUse/PostToolUse）
+> 的机械脚本钩子。
 
 ---
 
@@ -551,6 +633,11 @@ TUI 专属功能（`custom()`、组件工厂、终端输入）先判 `ctx.mode =
 
 ## 13. agent-plugins.org 1.0.0 插件包格式（MCode /plugins）
 
+> **⚠️ 实证更正（2026-08-15）**：**这是 mcode CLI 用户侧唯一真实生效的扩展机制**。
+> agent-plugins 包经 `plugin.json` + `mcpServers` 走 MCP stdio 通道加载，
+> 与 pi extension 完全无关——hindsight-client 的 MCP 工具（recall）可用的直接证据。
+> **dsh2mcode 转换输出应以本格式为准**；pi extension 包格式输出在 mcode CLI 下不生效。
+>
 > mcode 的"插件市场"官方插件（恒生、企查查等）是服务端付费产品，无法本地转换；
 > 本格式是可**本地装载**的插件包（crossplug 转换输出的目标格式）。
 
@@ -641,14 +728,24 @@ crossplug 生成的 `mcp-server.js` 用 vendor 加载原插件 + 模拟 ctx 收�
 ### 15.2 dsh2mcode 的 mcode 侧输出
 
 1. **DSH agent preset 目录** → agent-plugins.org 1.0.0 插件包
-   （`plugin.json` + `skills/`（persona、原技能、转换说明）+ `CONVERSION-REPORT.md`）。
-2. **DSH 插件源码文件** → pi extension 包（`package.json` + `extension.js` +
-   `typebox-shim.js` + `vendor/dsh-plugin.js`），并附带 agent-plugins MCP 包
-   （`plugin.json` + `mcp.json` + `mcp-server.js`）——工具经 vendor 加载 + 模拟 ctx 派发。
+   （`plugin.json` + `skills/`（persona、原技能、转换说明）+ `CONVERSION-REPORT.md`）。**✅ 生效**
+2. **DSH 插件源码文件** → **agent-plugins MCP 包**（`plugin.json` + `mcp.json` + `mcp-server.js`）——
+   工具经 vendor 加载 + 模拟 ctx 派发。**✅ 生效（MCP stdio）**。
+   ~~另附 pi extension 包（`package.json` + `extension.js` + `typebox-shim.js` + `vendor/dsh-plugin.js`）~~
+   —— **⚠️ 2026-08-15 实证：mcode CLI 不加载 pi extension，此输出在 mcode CLI 下不生效**；
+   仅当目标运行时是 pi 本身时保留。
 3. **DSH 搜索提供方插件**（`registerSearchProvider`）→ agent-plugins MCP 包
-   （vendor + @deepseek-ai 依赖垫片 + `searxng_search` 工具）。
+   （vendor + @deepseek-ai 依赖垫片 + `searxng_search` 工具）。**✅ 生效**
 
-### 15.3 事件桥接矩阵（crossplug 实现，2026-08-14 对照两侧权威词汇修正）
+> **转换器修正项（2026-08-15）**：dsh2mcode 应**停止**产出 pi extension 包作为 mcode CLI 的
+> 生效载体；事件桥接（`pi.on` 的 before_agent_start / turn_end 等）在 mcode CLI 下**没有消费者**，
+> 相关能力只能降级为 MCP 工具（由 agent 主动调用）或 hooks.json 工具级脚本（PreToolUse/PostToolUse）。
+
+### 15.3 事件桥接矩阵（crossplug 实现）
+
+> **⚠️ 适用范围（2026-08-15 实证更正）**：本矩阵是 **pi ↔ DSH** 之间的桥接（转换器的
+> 双向映射依据）。**目标运行时是 pi 或 DSH，不是 mcode CLI**。mcode CLI 不加载 pi extension，
+> 因此这些事件在 mcode CLI 下无消费者；mcode CLI 自身的事件机制见 §5.3（与 pi 词汇不同）。
 
 > DSH 侧真实事件词汇（dsh-plugin-spec.md §9）：`system-prompt/assemble`、`session/event`（子事件 turn/*、tool/*、user/message、assistant/message 等）、`skills/change`。
 > 旧名 `tools/pre-execute`、`tools/result`、`message/send` 在 DSH 中不存在，转换器保留为 deprecated 别名。
@@ -673,6 +770,9 @@ crossplug 生成的 `mcp-server.js` 用 vendor 加载原插件 + 模拟 ctx 收�
 
 ### 15.4 桥接器能力边界（mcode2dsh bridge.js）
 
+> ⚠️ **适用范围**：以下为 **pi → DSH** 桥接器（目标运行时是 DSH）的能力边界；
+> 与 mcode CLI 运行无关。
+
 | pi 能力 | DSH 映射 | 说明 |
 | --- | --- | --- |
 | `registerTool` | `ctx.tools.register` | 参数 schema 鸭子转换（typebox 大写 type 字段 → JSON Schema）；输出经 `output.render` |
@@ -689,6 +789,10 @@ crossplug 生成的 `mcp-server.js` 用 vendor 加载原插件 + 模拟 ctx 收�
 - 动态工具加载、自定义渲染（TUI）、provider 注册、快捷键/flag 无法 1:1 迁移。
 - mcode 插件包的 MCP 服务器需在 DSH 侧手工配置（DSH 无插件包→MCP 自动迁移）。
 - 技能内容不转换（`~/.agents/skills` 共享）；persona 文本经 `skills/persona/SKILL.md` 往返。
+- **mcode CLI 不加载 pi extension（2026-08-15 实证）**：任何依赖 pi 事件（before_agent_start /
+  turn_end 等）或 `pi.*` API 的能力在 mcode CLI 下**不生效**；事件桥接只能用于 pi/DSH 运行时。
+  mcode CLI 侧自动注入（会话级/turn 级）无用户入口，只有 hooks.json 工具级（PreToolUse/PostToolUse）
+  脚本钩子与 agent-plugins MCP 工具两种生效路径。
 
 ---
 
@@ -697,4 +801,5 @@ crossplug 生成的 `mcp-server.js` 用 vendor 加载原插件 + 模拟 ctx 收�
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
 | 2026-08-14 | 0.1.0 | 首次成文；覆盖扩展/事件/工具/命令/技能/UI/agent-plugins 包/校验/桥接映射 |
+| 2026-08-15 | 0.2.0 | **核心前提实证更正**：mcode CLI 不加载 pi extension（cli.js 反汇编证据）；`~/.minimax/settings.json` extensions 数组为死配置；用户侧生效机制仅 agent-plugins MCP 包 + hooks.json（仅 PreToolUse/PostToolUse 触发）+ product 代码内 extension；§1.1/§1.2/§1.3/§2.1/§2.2/§3/§3.4/§5/§13/§15 修订；§5.3 新增 mcode CLI 实际事件机制；dsh2mcode 输出策略修正（停止 pi extension 包作 mcode 载体） |
 

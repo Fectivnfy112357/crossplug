@@ -151,9 +151,11 @@ function installMcode(opts = {}) {
     }
   }
 
-  // 写入 MiniMax Code 的 settings.json（extensions 数组），仅当 extDir 有值
+  // ⚠️ 2026-08-15 实证更正（mcode-plugin-spec.md §1.1/§2.1）：mcode CLI 不加载 pi extension，
+  // ~/.minimax/settings.json 的 extensions 数组是死配置（cli.js 无消费逻辑）。
+  // 不再默认写入；仅当显式 --pi-settings 时写入（目标运行时是独立 pi CLI 的场景）。
   const mmSettings = path.join(minimaxHome(), 'settings.json');
-  if (extDir) {
+  if (extDir && opts.piSettings) {
     let settings = {};
     if (fs.existsSync(mmSettings)) {
       try { settings = JSON.parse(fs.readFileSync(mmSettings, 'utf8')); } catch { settings = {}; }
@@ -164,7 +166,9 @@ function installMcode(opts = {}) {
     settings.extensions = extList;
     fs.mkdirSync(minimaxHome(), { recursive: true });
     fs.writeFileSync(mmSettings, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-    installed.push(`settings: ${mmSettings}`);
+    installed.push(`settings: ${mmSettings}（--pi-settings 显式开启；mcode CLI 不消费此数组）`);
+  } else if (extDir) {
+    installed.push(`pi extension 已装到 ${extDir}（仅独立 pi CLI 生效；mcode CLI 不加载 pi extension，2026-08-15 实证）`);
   }
 
   return {

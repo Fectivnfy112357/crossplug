@@ -168,6 +168,7 @@ function main() {
         extDir: a.flags['ext-dir'] ? path.resolve(a.flags['ext-dir']) : undefined,
         srcDir: a.flags.src ? path.resolve(a.flags.src) : undefined,
         force: !!a.flags.force,
+        piSettings: !!a.flags['pi-settings'],
       });
       else if (side === 'dsh-host') {
         if (a.flags.src) result = installDshHostPlugin(path.resolve(a.flags.src), { profile: a.flags.profile, force: !!a.flags.force });

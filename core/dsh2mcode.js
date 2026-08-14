@@ -417,7 +417,7 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
       warnings.push(`事件 ${eventName} 无 mcode 对应，转换后该能力丢失`);
     } else if (mapping.bridge) {
       // 可桥接：会在 extension.js 里生成真正的 pi.on 包装，不算丢失
-      warnings.push(`事件 ${eventName} → ${mapping.pi}（${mapping.note}）`);
+      warnings.push(`事件 ${eventName} → ${mapping.pi}（${mapping.note}）—— ⚠️ 桥接仅 pi/DSH 运行时有效；mcode CLI 不加载 pi extension，事件无消费者（2026-08-15 实证）`);
     } else {
       warnings.push(`事件 ${eventName} → ${mapping.pi}（${mapping.note}；当前生成 stub，需人工移植业务逻辑）`);
     }
@@ -672,7 +672,7 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
       ? [`- agent-plugins MCP 包：\`plugin.json\` + \`mcp.json\` + \`mcp-server.js\`（${mcpToolCount} 个 MCP 工具）→ 复制到 ~/.minimax/plugins/${mcpPluginName}/，MCode /plugins → Local 安装`]
       : []),
     [`- vendor：原 DSH 插件源码 \`vendor/dsh-plugin.js\`（被 mcp-server.js / extension.js 加载）`],
-    [`- pi extension：\`extension.js\` + \`typebox-shim.js\`（装到 ~/.pi/agent/extensions/ 或 pi settings extensions 列表）`],
+    [`- pi extension：\`extension.js\` + \`typebox-shim.js\` —— ⚠️ 仅独立 pi CLI 生效；mcode CLI 不加载 pi extension（2026-08-15 实证，mcode-plugin-spec.md §1.1）；mcode 侧生效载体是上面的 agent-plugins MCP 包`],
     '',
     `## 警告`,
     '',
