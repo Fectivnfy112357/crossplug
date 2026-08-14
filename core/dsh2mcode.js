@@ -445,6 +445,36 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
   };
 }
 
+// 向上查找源插件的 package.json，取其 name
+function findPluginPackageName(srcFile) {
+  let dir = path.dirname(srcFile);
+  for (let i = 0; i < 3; i++) {
+    const pkg = path.join(dir, 'package.json');
+    if (fs.existsSync(pkg)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(pkg, 'utf8'));
+        if (parsed && typeof parsed.name === 'string' && parsed.name.trim()) return parsed.name.trim();
+      } catch { /* 忽略坏 package.json */ }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
+// MCP 工具名：小写下划线，去掉 dsh-/web-search/-provider 等词缀
+function sanitizeToolName(name) {
+  return String(name)
+    .toLowerCase()
+    .replace(/^dsh-/, '')
+    .replace(/^web-?search-/, '')
+    .replace(/-web-?search/, '')
+    .replace(/-provider$/, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'search';
+}
+
 // 把方法简写/函数文本规范化为可作表达式使用的函数
 function normalizeFnText(text) {
   const s = (text || '').trim();
@@ -493,13 +523,324 @@ function firstTopLevelBrace(text) {
   return -1;
 }
 
+// ═══ 模式三：DSH 搜索提供方插件（registerSearchProvider）→ agent-plugins MCP 包 ═══
+//
+// 把 ctx.web.registerSearchProvider(...) 型插件转换为 MCode 可安装的
+// agent-plugins.org 1.0.0 插件包：原插件 vendor 进 vendor/（@deepseek-ai 依赖
+// 重写为本地垫片），生成 mcp-server.js（stdio JSON-RPC）把 provider.search()
+// 暴露为 MCP 工具 searxng_search，mcp.json 声明 MCP 服务器。
+
+// @deepseek-ai 依赖 → 本地垫片文件名映射
+const DSH_IMPORT_SHIMS = {
+  '@deepseek-ai/schemastery': 'schemastery-shim.js',
+  '@deepseek-ai/dsh-web': 'dsh-web-shim.js',
+  '@deepseek-ai/dsh-launch-environment': 'launch-env-shim.js',
+};
+
+function shimSourceFor(pkg) {
+  if (pkg === '@deepseek-ai/schemastery') {
+    return [
+      '// 由 crossplug 生成的 schemastery 最小垫片：链式方法全部空操作，',
+      '// 只满足 Config 声明在模块顶层的求值（运行时校验由宿主负责）。',
+      'function chainable(target) {',
+      '  return new Proxy(target || {}, {',
+      '    get(t, prop) {',
+      '      if (prop in t) return t[prop];',
+      '      if (typeof prop === "symbol") return undefined;',
+      '      return () => chainable(t);',
+      '    },',
+      '  });',
+      '}',
+      'const z = {',
+      '  object: (shape) => chainable({ type: "object", shape }),',
+      '  string: () => chainable({ type: "string" }),',
+      '  number: () => chainable({ type: "number" }),',
+      '  integer: () => chainable({ type: "integer" }),',
+      '  boolean: () => chainable({ type: "boolean" }),',
+      '  array: (item) => chainable({ type: "array", item }),',
+      '  optional: (v) => v,',
+      '  union: (v) => chainable({ type: "union", anyOf: v }),',
+      '  literal: (v) => chainable({ type: "literal", const: v }),',
+      '};',
+      'export default z;',
+      '',
+    ].join('\n');
+  }
+  if (pkg === '@deepseek-ai/dsh-web') {
+    return [
+      '// 由 crossplug 生成的 dsh-web 最小垫片：WebError 保持错误码语义。',
+      'export class WebError extends Error {',
+      '  constructor(message, code, options) {',
+      '    super(message);',
+      '    this.name = "WebError";',
+      '    this.code = code;',
+      '    if (options && options.cause !== undefined) this.cause = options.cause;',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+  }
+  if (pkg === '@deepseek-ai/dsh-launch-environment') {
+    return [
+      '// 由 crossplug 生成的 launch-environment 垫片：从 process.env 读取受管变量。',
+      'export function launchEnvironmentOf() {',
+      '  return {',
+      '    get(name) {',
+      '      const value = process.env[name] || "";',
+      '      return value ? { value } : undefined;',
+      '    },',
+      '  };',
+      '}',
+      '',
+    ].join('\n');
+  }
+  return undefined;
+}
+
+// 重写 vendor 源码：@deepseek-ai 依赖指向本地垫片；其他 @deepseek-ai/@earendil-works 导入注释掉
+function rewriteProviderImports(source, warnings) {
+  let out = source;
+  const used = new Set();
+  const lineRe = /^(\s*import\s+[^\n]*?from\s+["'])(@deepseek-ai\/[^"']+|@earendil-works\/[^"']+)(["'][^\n]*)$/gm;
+  out = out.replace(lineRe, (whole, head, pkg, tail) => {
+    if (DSH_IMPORT_SHIMS[pkg]) {
+      used.add(pkg);
+      return `${head}./${DSH_IMPORT_SHIMS[pkg]}${tail}`;
+    }
+    warnings.push(`移除了无法解析的运行时导入 ${pkg}（桥接环境不提供，相关逻辑需人工核对）`);
+    return `// [crossplug] removed import: ${whole.trim().slice(0, 120)}`;
+  });
+  // 裸导入（无 from）：import "@deepseek-ai/xxx"
+  out = out.replace(/^(\s*import\s+["'])(@deepseek-ai\/[^"']+|@earendil-works\/[^"']+)(["'][^\n]*)$/gm, (whole, head, pkg, tail) => {
+    warnings.push(`移除了无法解析的裸导入 ${pkg}`);
+    return `// [crossplug] removed bare import: ${whole.trim().slice(0, 120)}`;
+  });
+  return { source: out, used };
+}
+
+function renderMcpServer(toolName, description) {
+  return `#!/usr/bin/env node
+// 由 crossplug 生成：把 DSH 搜索提供方插件（registerSearchProvider）包装为 MCP stdio 服务器。
+// 协议：newline-delimited JSON-RPC 2.0（initialize / tools/list / tools/call / ping）。
+// SearXNG 地址从环境变量 SEARXNG_URL 读取（由 mcp.json 的 env 注入）。
+import { createInterface } from "node:readline";
+import { apply } from "./vendor/index.js";
+
+let provider = null;
+apply(
+  {
+    web: {
+      registerSearchProvider(p) {
+        provider = p;
+      },
+    },
+  },
+  {
+    url: process.env.SEARXNG_URL || "",
+    maxResults: 30,
+    categories: "",
+    language: "",
+    timeoutMs: 20000,
+  },
+);
+
+const TOOLS = [
+  {
+    name: ${JSON.stringify(toolName)},
+    description: ${JSON.stringify(description)},
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "搜索查询" },
+        categories: { type: "string", description: "逗号分隔的分类（如 news,it）" },
+        language: { type: "string", description: "语言提示；缺省自动检测" },
+        maxResults: { type: "integer", description: "最大结果数（缺省 30）" },
+      },
+      required: ["query"],
+    },
+  },
+];
+
+function respond(id, result) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+}
+function respondError(id, code, message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }) + "\\n");
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const { id, method, params } = msg;
+  try {
+    if (method === "initialize") {
+      respond(id, {
+        protocolVersion: (params && params.protocolVersion) || "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "crossplug-searxng", version: "1.0.0" },
+      });
+    } else if (method === "notifications/initialized" || method === "notifications/cancelled") {
+      // 通知类：无需回复
+    } else if (method === "ping") {
+      respond(id, {});
+    } else if (method === "tools/list") {
+      respond(id, { tools: TOOLS });
+    } else if (method === "tools/call") {
+      const name = params && params.name;
+      const args = (params && params.arguments) || {};
+      if (name !== TOOLS[0].name) return respondError(id, -32602, "unknown tool: " + name);
+      if (!provider) return respondError(id, -32603, "SearXNG provider 未就绪：请设置 SEARXNG_URL（mcp.json env 或系统环境变量）");
+      const signal = new AbortController().signal;
+      const result = await provider.search({ query: args.query }, signal);
+      const text = (result.sources || [])
+        .map((s) => "- " + (s.title || s.url) + "\\n  " + s.url + (s.snippet ? "\\n  " + s.snippet : ""))
+        .join("\\n");
+      respond(id, { content: [{ type: "text", text: text || "（无结果）" }] });
+    } else {
+      respondError(id, -32601, "method not found: " + method);
+    }
+  } catch (e) {
+    respondError(id, -32603, String(e && e.message ? e.message : e));
+  }
+});
+`;
+}
+
+function convertProviderPlugin(srcFile, outDir) {
+  const source = fs.readFileSync(srcFile, 'utf8');
+  const warnings = [];
+  const base = path.basename(srcFile, path.extname(srcFile));
+  // 插件真实名字：优先从源插件包 package.json 提取（srcFile 可能在 lib/ 子目录）
+  const pkgName = findPluginPackageName(srcFile);
+  const pluginName = makePluginName(pkgName || base, base);
+  const toolName = sanitizeToolName(pluginName) + '_search';
+  const pkgDir = outDir;
+
+  // ── vendor：原插件 + import 重写 + 垫片 ──
+  const rewritten = rewriteProviderImports(source, warnings);
+  fs.mkdirSync(path.join(pkgDir, 'vendor'), { recursive: true });
+  writeFileSafe(path.join(pkgDir, 'vendor', 'index.js'), rewritten.source);
+  for (const pkg of Object.keys(DSH_IMPORT_SHIMS)) {
+    if (rewritten.used.has(pkg)) {
+      writeFileSafe(path.join(pkgDir, 'vendor', DSH_IMPORT_SHIMS[pkg]), shimSourceFor(pkg));
+    }
+  }
+
+  // ── MCP 服务器 ──
+  const description = `通过 SearXNG 实例搜索网页（由 DSH 插件「${pluginName}」转换，crossplug 桥接）。`;
+  writeFileSafe(path.join(pkgDir, 'mcp-server.js'), renderMcpServer(toolName, description));
+
+  // ── mcp.json（agent-plugins 1.0.0）──
+  const searxngUrl = process.env.SEARXNG_URL || '';
+  const mcp = {
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+    mcpServers: {
+      [toolName]: {
+        type: 'stdio',
+        command: 'node',
+        args: ['./mcp-server.js'],
+        env: { SEARXNG_URL: searxngUrl },
+      },
+    },
+  };
+  writeFileSafe(path.join(pkgDir, 'mcp.json'), JSON.stringify(mcp, null, 2) + '\n');
+  if (!searxngUrl) {
+    warnings.push('本机未设置 SEARXNG_URL：请在 mcp.json 的 env 或系统环境变量中配置 SearXNG 实例地址');
+  }
+
+  // ── plugin.json（agent-plugins 1.0.0）──
+  writeFileSafe(path.join(pkgDir, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+    name: pluginName,
+    version: '1.0.0',
+    description: `由 DSH 插件「${pluginName}」转换：提供 SearXNG 网页搜索（MCP 工具 ${toolName}）。`,
+    author: { name: 'crossplug' },
+    keywords: ['dsh', 'converted', 'search', 'searxng'],
+    extensions: {
+      crossplug: { source: srcFile, sourceKind: 'dsh-search-provider', generatedAt: new Date().toISOString() },
+    },
+  }, null, 2) + '\n');
+
+  // ── 说明 skill + 报告 + README ──
+  writeFileSafe(path.join(pkgDir, 'skills', 'search-notes', 'SKILL.md'), [
+    '---',
+    'name: search-notes',
+    'description: 本插件由 DSH 搜索提供方插件「' + base + '」转换而来：提供 SearXNG 网页搜索（MCP 工具 ' + toolName + '）。',
+    '---',
+    '',
+    '本插件把 DSH 的 SearXNG 搜索提供方桥接为 MCP 工具。',
+    '原插件逻辑（vendor/index.js）零移植复用，通过 mcp.json 声明的 stdio MCP 服务器暴露。',
+    '使用前确认 SearXNG 实例可达：mcp.json 的 env.SEARXNG_URL（或系统环境变量）。',
+    '调用示例：' + toolName + ' 工具，参数 query="DeepSeek Harness"',
+    '',
+  ].join('\n') + '\n');
+
+  writeFileSafe(path.join(pkgDir, 'CONVERSION-REPORT.md'), [
+    `# 转换报告：DSH 搜索提供方插件 → agent-plugins MCP 包`,
+    '',
+    `- 来源: ${srcFile}`,
+    `- 插件名: ${pluginName}`,
+    `- 生成时间: ${new Date().toISOString()}`,
+    `- 转换方式: 运行时桥接（vendor + 依赖垫片）`,
+    '',
+    `## 能力映射`,
+    '',
+    `- \`ctx.web.registerSearchProvider(...)\` → MCP 工具 \`${toolName}\`（mcp.json 声明，stdio 服务器 mcp-server.js）`,
+    `- 依赖 @deepseek-ai/schemastery、dsh-web、dsh-launch-environment → vendor/ 下本地垫片`,
+    `- 原搜索逻辑（语言检测 / categories / 归一化）→ 原样复用`,
+    '',
+    `## 安装`,
+    '',
+    `1. 复制本目录到 ~/.minimax/plugins/${pluginName}/`,
+    `2. MiniMax Code 中 /plugins → Local → 安装并启用`,
+    `3. 确认 SearXNG 地址：mcp.json env.SEARXNG_URL 或系统环境变量`,
+    '',
+    `## 警告`,
+    '',
+    ...(warnings.length ? warnings.map((w) => `- ${w}`) : ['（无）']),
+    '',
+  ].join('\n') + '\n');
+
+  writeFileSafe(path.join(pkgDir, 'README.md'), [
+    `# ${pluginName}`,
+    '',
+    `由 crossplug 从 DSH 插件「${base}」转换（运行时桥接为 MCP 服务器）。`,
+    '',
+    `- MCP 工具：\`${toolName}\`（stdio，node ./mcp-server.js）`,
+    `- 配置：\`mcp.json\` 的 \`env.SEARXNG_URL\`，或系统环境变量`,
+    `- 原插件源码：\`vendor/index.js\`（依赖已垫片化）`,
+    '',
+  ].join('\n') + '\n');
+
+  return {
+    kind: 'provider-bridge',
+    source: srcFile,
+    out: pkgDir,
+    packageName: pluginName,
+    toolName,
+    warnings: warnings.length,
+    reportFile: path.join(pkgDir, 'CONVERSION-REPORT.md'),
+  };
+}
+
 // ═══ 入口 ═══
 
 function convert(src, outDir) {
   const stat = fs.statSync(src);
   if (stat.isDirectory()) return convertPreset(src, outDir);
-  if (stat.isFile()) return convertPluginSource(src, outDir);
+  if (stat.isFile()) {
+    const source = fs.readFileSync(src, 'utf8');
+    // 搜索提供方插件（ctx.web.registerSearchProvider）：转为 agent-plugins MCP 包
+    if (/registerSearchProvider\s*\(/.test(source)) return convertProviderPlugin(src, outDir);
+    return convertPluginSource(src, outDir);
+  }
   throw new Error(`无法识别的输入: ${src}`);
 }
 
-module.exports = { convert, convertPreset, convertPluginSource };
+module.exports = { convert, convertPreset, convertPluginSource, convertProviderPlugin };
