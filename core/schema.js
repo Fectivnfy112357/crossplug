@@ -150,7 +150,7 @@ function typeboxToJsonSchema(schema) {
 // typebox 最小垫片源码（生成到输出包内，让转换产物零依赖自包含）
 function typeboxShimCode() {
   return [
-    '// 由 dsh_to_mcode 生成的 typebox 最小垫片：只实现 schema 构造所需子集，',
+    '// 由 crossplug 生成的 typebox 最小垫片：只实现 schema 构造所需子集，',
     '// 运行时对象形态与 typebox 一致（大写 type 字段），供桥接器识别。',
     'function kind(t, props) { const s = { type: t, ...props }; return s; }',
     'export const Type = {',

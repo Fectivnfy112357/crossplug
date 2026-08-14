@@ -156,7 +156,7 @@ export default {
       try {
         tools.register(def);
       } catch (e) {
-        console.error('[convert-bridge] 注册工具失败 ' + def.name + ': ' + e.message);
+        console.error('[crossplug] 注册工具失败 ' + def.name + ': ' + e.message);
       }
     }
   },

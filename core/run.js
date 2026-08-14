@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// run.js — dsh_to_mcode 转换引擎入口（零依赖）
+// run.js — crossplug 转换引擎入口（零依赖）
 //
 // 用法：
 //   node core/run.js dsh2mcode <src> [--out <dir>] [--json]
@@ -129,7 +129,7 @@ function main() {
     return;
   }
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') {
-    process.stdout.write('dsh_to_mcode 0.1.0\n');
+    process.stdout.write('crossplug 0.1.0\n');
     return;
   }
   const rest = argv.slice(1);
@@ -157,7 +157,7 @@ function main() {
       else fail('list 需要 --side dsh|mcode');
     } else if (cmd === 'install') {
       const side = a.flags.side;
-      if (side === 'dsh') result = installDsh({ presetId: a.flags['preset-id'] || 'convert-bridge', force: !!a.flags.force });
+      if (side === 'dsh') result = installDsh({ presetId: a.flags['preset-id'] || 'crossplug', force: !!a.flags.force });
       else if (side === 'mcode') result = installMcode({ extDir: a.flags['ext-dir'] ? path.resolve(a.flags['ext-dir']) : undefined, force: !!a.flags.force });
       else fail('install 需要 --side dsh|mcode');
     } else {
@@ -209,7 +209,7 @@ function render(r) {
 }
 
 function usage() {
-  return `dsh_to_mcode — DSH 插件 ↔ mcode（MiniMax Code / pi）插件双向转换
+  return `crossplug — DSH 插件 ↔ mcode（MiniMax Code / pi）插件双向转换
 
 用法:
   node core/run.js dsh2mcode <preset目录|插件源码文件> [--out <dir>]

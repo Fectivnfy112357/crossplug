@@ -1,6 +1,6 @@
 ---
 name: convert-plugin
-description: 在 DSH 与 mcode 之间转换插件。用法：/convert-plugin <dsh2mcode|mcode2dsh> <源路径> [输出目录]。由 dsh_to_mcode 安装。
+description: 在 DSH 与 mcode 之间转换插件。用法：/convert-plugin <dsh2mcode|mcode2dsh> <源路径> [输出目录]。由 crossplug 安装。
 ---
 
 # 插件转换（DSH ↔ mcode）
@@ -16,7 +16,7 @@ node "<插件目录>/core/run.js" mcode2dsh <MCode插件包目录|pi extension�
 node "<插件目录>/core/run.js" list --side dsh|mcode
 ```
 
-插件目录即本技能所在插件的根目录（在 MiniMax Code 的 Local 插件中显示为 convert-bridge）。
+插件目录即本技能所在插件的根目录（在 MiniMax Code 的 Local 插件中显示为 crossplug）。
 
 ## 方向说明
 

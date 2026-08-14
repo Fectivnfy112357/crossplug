@@ -33,7 +33,7 @@ function copyDir(src, dst) {
 // ── 安装到 DSH：~/.dsh/.agent-presets/<presetId>/ ──
 
 function installDsh(opts = {}) {
-  const presetId = opts.presetId || 'convert-bridge';
+  const presetId = opts.presetId || 'crossplug';
   const target = path.join(dshHome(), '.agent-presets', presetId);
   if (fs.existsSync(target) && !opts.force) {
     throw new Error(`目标已存在（使用 --force 覆盖）: ${target}`);
@@ -55,10 +55,10 @@ function installDsh(opts = {}) {
   };
 }
 
-// ── 安装到 mcode：agent-plugins 插件（~/.minimax/plugins/convert-bridge/）+ pi extension ──
+// ── 安装到 mcode：agent-plugins 插件（~/.minimax/plugins/crossplug/）+ pi extension ──
 
 function installMcode(opts = {}) {
-  const extName = opts.extName || 'convert-bridge';
+  const extName = opts.extName || 'crossplug';
   const srcExt = path.join(ADAPTERS_DIR, 'mcode');
   if (!fs.existsSync(path.join(srcExt, 'extension.js'))) {
     throw new Error(`适配器缺失: ${path.join(srcExt, 'extension.js')}`);
@@ -115,7 +115,7 @@ function installMcode(opts = {}) {
     pluginDir,
     settingsFile: mmSettings,
     files: installed,
-    next: '在 MiniMax Code 中打开 /plugins → Local 标签页，安装 convert-bridge 插件（Enter），Ctrl+R 刷新；pi 侧命令 /convert-dsh 与 /convert-mcode 需重启或 /reload。',
+    next: '在 MiniMax Code 中打开 /plugins → Local 标签页，安装 crossplug 插件（Enter），Ctrl+R 刷新；pi 侧命令 /convert-dsh 与 /convert-mcode 需重启或 /reload。',
   };
 }
 

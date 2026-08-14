@@ -149,7 +149,7 @@ function convertPreset(srcDir, outDir) {
     name: pluginName,
     version: '0.1.0',
     description: (preset.description || `由 DSH agent preset「${preset.name || path.basename(srcDir)}」转换生成`).slice(0, 500),
-    author: { name: 'dsh_to_mcode' },
+    author: { name: 'crossplug' },
     keywords: ['dsh', 'converted', 'bridge'],
     extensions: {
       dshToMcode: {
@@ -196,7 +196,7 @@ function convertPreset(srcDir, outDir) {
     'description: 本插件由 DSH agent preset 转换而来（脚手架+映射）。说明来源行与映射结论。',
     '---',
     '',
-    '本插件由 dsh_to_mcode 从 DSH agent preset 转换生成。',
+    '本插件由 crossplug 从 DSH agent preset 转换生成。',
     '插件能力承载方式为 skills（+可选的 mcp.json）。DSH preset 中的工具行无法',
     '直接映射为 MCode 插件工具（MCode 插件体系为 skills/MCP/apps），逐行映射见',
     '包内 CONVERSION-REPORT.md。来源 preset 的 persona 在 skills/persona/。',
@@ -208,7 +208,7 @@ function convertPreset(srcDir, outDir) {
   writeFileSafe(path.join(pkgDir, 'README.md'), [
     `# ${pluginName}`,
     '',
-    `由 DSH agent preset「${preset.name || id}」转换生成（dsh_to_mcode），agent-plugins.org 1.0.0 格式。`,
+    `由 DSH agent preset「${preset.name || id}」转换生成（crossplug），agent-plugins.org 1.0.0 格式。`,
     '',
     '## 安装到 MiniMax Code（mcode）',
     '',
@@ -328,7 +328,7 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
   const lines = [];
   lines.push('// 由 DSH 插件源码转换生成 — 源: ' + srcFile);
   lines.push('// 生成时间: ' + new Date().toISOString());
-  lines.push('// 转换器: dsh_to_mcode (core/dsh2mcode.js, plugin-source 模式)');
+  lines.push('// 转换器: crossplug (core/dsh2mcode.js, plugin-source 模式)');
   lines.push('//');
   lines.push('// 工具的执行函数是原样内联的普通 JS；若原函数闭包引用了 ctx/harness/外部变量，');
   lines.push('// 在 pi 中无法解析 —— 这类工具会标注 [需人工修复]。');

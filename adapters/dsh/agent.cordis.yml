@@ -1,4 +1,4 @@
-# 插件转换桥（DSH ↔ mcode）— 由 dsh_to_mcode 项目安装
+# 插件转换桥（DSH ↔ mcode）— 由 crossplug 项目安装
 #
 # 本 preset 提供两个模型工具（convert_plugin / convert_list），
 # 把 DSH 插件（agent preset 目录或插件源码）转换为 mcode（MiniMax Code / pi）
@@ -18,5 +18,5 @@
       转换是"脚手架 + 映射"，不是完全自动等价：无法映射的能力会生成带说明的桩，
       报告文件 CONVERSION-REPORT.md 会说明每一行的映射结论。技能双方已通过 ~/.agents/skills 共享，无需转换。
 
-- id: convert-bridge
+- id: crossplug
   name: ./plugins/convert.js

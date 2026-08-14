@@ -1,6 +1,6 @@
 // extension.js — mcode（MiniMax Code / pi）侧插件转换桥
 //
-// 以 pi extension 形式安装（~/.pi/agent/extensions/convert-bridge/ 或
+// 以 pi extension 形式安装（~/.pi/agent/extensions/crossplug/ 或
 // MiniMax Code settings.json 的 extensions 数组）。
 // 提供三个命令：
 //   /convert-dsh    <DSH preset目录或插件源码文件> [输出目录]

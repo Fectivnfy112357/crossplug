@@ -1,10 +1,10 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "convert-bridge",
+  "name": "crossplug",
   "version": "0.1.0",
-  "description": "DSH ↔ mcode 插件转换桥：把 DSH agent preset / 插件源码转换为 MCode 插件包，把 MCode 插件包转换为 DSH agent preset。由 dsh_to_mcode 项目安装。",
+  "description": "DSH ↔ mcode 插件转换桥：把 DSH agent preset / 插件源码转换为 MCode 插件包，把 MCode 插件包转换为 DSH agent preset。由 crossplug 项目安装。",
   "author": {
-    "name": "dsh_to_mcode"
+    "name": "crossplug"
   },
   "keywords": ["dsh", "converter", "bridge", "mcode"]
 }

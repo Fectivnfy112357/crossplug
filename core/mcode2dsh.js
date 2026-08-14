@@ -172,7 +172,7 @@ function convert(extensionFile, outDir, opts = {}) {
   fs.writeFileSync(
     path.join(outDir, 'agent.cordis.yml'),
     renderCompositionYaml(compositionRows, [
-      '由 dsh_to_mcode (core/mcode2dsh.js) 生成 —— 桥接自 pi extension ' + path.basename(src),
+      '由 crossplug (core/mcode2dsh.js) 生成 —— 桥接自 pi extension ' + path.basename(src),
       '桥接插件（plugins/bridge.js）在本 preset 目录内自包含，零 npm 依赖。',
       '原 extension 与剥离/重写后的副本在 vendor/。',
     ]),
@@ -229,7 +229,7 @@ function renderBridge(presetId, vendorFileName, tools, commands, events, warning
   const toolList = JSON.stringify(tools, null, 2);
   const commandList = JSON.stringify(commands, null, 2);
   const eventList = JSON.stringify(events, null, 2);
-  return `// 由 dsh_to_mcode (core/mcode2dsh.js) 生成的运行时桥接插件。
+  return `// 由 crossplug (core/mcode2dsh.js) 生成的运行时桥接插件。
 // 零 npm 依赖：只用 DSH 的 ctx 服务（tools / commands）与 node 内置能力。
 // 它加载 vendor/${vendorFileName}（原 pi extension），用 pi-API 垫片调用其默认导出工厂，
 // 把 registerTool / registerCommand 映射为 DSH 注册。
@@ -333,7 +333,7 @@ function piShim(ctx, log) {
 
 export default {
   async apply(ctx) {
-    const log = (msg) => { try { console.log('[convert-bridge:' + ${JSON.stringify(presetId)} + ']', msg); } catch { /* 忽略 */ } };
+    const log = (msg) => { try { console.log('[crossplug:' + ${JSON.stringify(presetId)} + ']', msg); } catch { /* 忽略 */ } };
     try {
       const mod = await import('../vendor/${vendorFileName}');
       const factory = mod && (mod.default !== undefined ? mod.default : mod);
@@ -450,7 +450,7 @@ function convertPluginPackage(srcDir, outDir) {
   fs.writeFileSync(
     path.join(outDir, 'agent.cordis.yml'),
     renderCompositionYaml(compositionRows, [
-      `由 dsh_to_mcode (core/mcode2dsh.js) 生成 —— 转换自 mcode 插件包 ${path.basename(srcDir)}（manifest: ${entry.kind}）`,
+      `由 crossplug (core/mcode2dsh.js) 生成 —— 转换自 mcode 插件包 ${path.basename(srcDir)}（manifest: ${entry.kind}）`,
       '插件 skills 已复制到本 preset 的 skills/，由 dsh-skill-filesystem 挂载。',
       '插件中的 MCP 服务器不随 preset 迁移，需在 DSH 侧另行配置（见 CONVERSION-REPORT.md）。',
     ]),

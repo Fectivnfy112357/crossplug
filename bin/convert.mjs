@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// bin/convert.mjs — dsh_to_mcode 用户友好 CLI
+// bin/convert.mjs — crossplug 用户友好 CLI
 //
 //   node bin/convert.mjs dsh2mcode <src> [--out <dir>] [--install <dsh|mcode>]
 //   node bin/convert.mjs mcode2dsh <src> [--out <dir>] [--install <dsh>]
@@ -42,7 +42,7 @@ try {
 } catch { /* 无 chalk 时纯文本 */ }
 
 function usage() {
-  return `dsh_to_mcode — DSH 插件 ↔ mcode（MiniMax Code / pi）插件双向转换
+  return `crossplug — DSH 插件 ↔ mcode（MiniMax Code / pi）插件双向转换
 
 用法:
   convert dsh2mcode <DSH preset目录|插件源码文件> [--out <dir>] [--install mcode|dsh]
