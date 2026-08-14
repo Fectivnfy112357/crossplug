@@ -480,7 +480,14 @@ export default {
                 }
               };
               if (type === 'turn/end') {
-                await fire('turn_end', { turnIndex: data.turn !== undefined ? data.turn : 0, toolResults: [], message: undefined });
+                // Q2：pi turn_end.message 是 AgentMessage；DSH 侧 session.deriveMessages() 提供消息数组，
+                // 尽力桥接（vendor 的 auto-retain 等依赖消息文本的逻辑可工作）
+                let msgs = [];
+                try {
+                  const dm = session && typeof session.deriveMessages === 'function' ? session.deriveMessages() : null;
+                  if (Array.isArray(dm)) msgs = dm;
+                } catch { /* 忽略 */ }
+                await fire('turn_end', { turnIndex: data.turn !== undefined ? data.turn : 0, toolResults: [], message: msgs.length ? msgs : undefined });
               } else if (type === 'turn/start') {
                 await fire('turn_start', { turnIndex: data.turn !== undefined ? data.turn : 0 });
               } else if (type === 'tool/call') {

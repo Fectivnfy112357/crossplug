@@ -564,7 +564,13 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
         lines.push(`    const handlers = (mockCtx._listeners && mockCtx._listeners[${JSON.stringify(ev.event)}]) || [];`);
         lines.push(`    if (!handlers.length) return;`);
         lines.push(`    // DSH session/event handler 收到 (session, event)，按 event.type === "turn/end" 过滤`);
-        lines.push(`    const mockSession = { id: "bridged", deriveMessages: () => [] };`);
+        lines.push(`    // Q2 答复：pi turn_end 事件含 message（AgentMessage），传给 DSH handler 的 session.deriveMessages()`);
+        lines.push(`    const mockSession = { id: "bridged", deriveMessages: () => {`);
+        lines.push(`      const m = event && event.message;`);
+        lines.push(`      if (m === undefined || m === null) return [];`);
+        lines.push(`      if (Array.isArray(m)) return m;`);
+        lines.push(`      return [typeof m === "string" ? { role: "assistant", content: [{ type: "text", text: m }] } : m];`);
+        lines.push(`    } };`);
         lines.push(`    // Q2 答复：pi turn_end 事件含 turnIndex（轮次序号），传给 DSH turn/end 的 data.turn`);
         lines.push(`    const dshEvent = { type: "turn/end", seq: 0, time: Date.now(), data: { turn: (event && event.turnIndex !== undefined) ? event.turnIndex : 0, reason: { kind: "completed" } } };`);
         lines.push(`    for (const handler of handlers) {`);
