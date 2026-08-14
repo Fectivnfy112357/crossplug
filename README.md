@@ -1,0 +1,108 @@
+# dsh_to_mcode — DSH 插件 ↔ mcode（MiniMax Code）插件双向转换器
+
+在 **DSH**（DeepSeek Harness）与 **mcode**（MiniMax Code，桌面端 + CLI）之间双向转换插件。
+转换器本身可以安装到 **任一侧**：DSH 侧是一个 agent preset（`convert-bridge`），mcode 侧是一个本地插件（`convert-bridge`，含转换技能）。
+
+> 注意：技能（skills）双方已通过 `~/.agents/skills` 共享，本工具**不处理技能**，只处理插件。
+> mcode 的"插件市场"官方插件（恒生、企查查等）是服务端付费产品，无法本地转换；
+> 本工具转换的是**可本地装载的插件**：
+> - DSH 侧：agent preset（`preset.yml` + `agent.cordis.yml`）或插件源码（.js）
+> - mcode 侧：**agent-plugins.org 1.0.0 标准插件包**（`plugin.json` + `skills/`，即 MCode `/plugins` Local 插件）、MiniMax 原生包（`.minimax-plugin/plugin.json`）、Claude Code 兼容包（`.claude-plugin/plugin.json`）、pi extension
+
+---
+
+## 快速开始
+
+```bash
+# 转换器本身安装到两侧
+node bin/convert.mjs install dsh       # → ~/.dsh/.agent-presets/convert-bridge/
+node bin/convert.mjs install mcode     # → ~/.minimax/plugins/convert-bridge/（MCode 插件）
+                                       # + ~/.pi/agent/extensions/convert-bridge/（pi extension）
+
+# 转换（也支持 --install 一步到位）
+node bin/convert.mjs dsh2mcode <DSH preset目录|插件源码文件> --install mcode
+node bin/convert.mjs mcode2dsh <MCode插件包目录|pi extension文件> --install dsh
+
+# 查看两侧插件
+node bin/convert.mjs list
+```
+
+### 在 DSH 里用（当前会话）
+本会话可加载动态插件 `cvbr-3`（`convert_plugin` / `convert_list` 工具）；
+或安装 `convert-bridge` preset 后重启会话，在启动器中选择该 preset。
+
+### 在 MiniMax Code 里用
+1. 安装后打开 `/plugins` → **Local** 标签页 → 找到 **convert-bridge** → 按 Enter 安装/启用（Ctrl+R 刷新）。
+2. 对话中直接说"用 convert-plugin 技能把 xxx 转成 mcode 插件"，或手动执行：
+
+```
+node "<插件目录>/core/run.js" dsh2mcode <DSH preset目录|插件源码文件> [--out <目录>]
+node "<插件目录>/core/run.js" mcode2dsh <MCode插件包目录|pi extension文件> [--out <目录>]
+```
+
+（pi extension 方式另提供 `/convert-dsh` / `/convert-mcode` / `/convert-list` 命令。）
+
+---
+
+## 两种转换方向
+
+### DSH → mcode（`dsh2mcode`）
+
+| 输入 | 输出 |
+| --- | --- |
+| DSH agent preset 目录（`preset.yml` + `agent.cordis.yml` [+ `skills/`]） | **agent-plugins.org 1.0.0 插件包**：`plugin.json` + `skills/`（persona、原 preset 技能、转换说明）+ `CONVERSION-REPORT.md`，直接安装到 `~/.minimax/plugins/<name>/` |
+| DSH 插件源码文件（动态 Cordis 插件 / preset 本地插件） | pi extension 包：`package.json` + `extension.js`（工具注册、typebox 参数 schema、execute 逻辑原样内联）+ `typebox-shim.js` + `vendor/` 原源码 |
+
+**映射语义**：MCode 插件承载 **skills / MCP / apps**，DSH 的工具行无法自动变成插件工具。
+已知 `@deepseek-ai/dsh-*` 行按 `core/mapping.js` 分类（builtin / tool / command / persona / warn / note），
+逐行结论写入 `CONVERSION-REPORT.md`；persona 文本进入 `skills/persona/SKILL.md`。
+
+### mcode → DSH（`mcode2dsh`）
+
+| 输入 | 输出 |
+| --- | --- |
+| MCode 插件包目录（`plugin.json` / `.minimax-plugin/plugin.json` / `.claude-plugin/plugin.json`） | 自包含 DSH agent preset：`preset.yml` + `agent.cordis.yml`（persona 行 + `dsh-skill-filesystem` 挂载 `skills/`）+ `skills/` 复制 |
+| pi extension 文件（`.js`/`.ts`）或 pi 插件包 | 桥接 preset：`plugins/bridge.js` 用 pi-API 垫片直接调用原 extension 工厂（逻辑零移植，typebox 重写为本地垫片） |
+
+> 插件包中的 **MCP 服务器**不随 preset 迁移（DSH 侧需另行配置），报告会列出。
+
+---
+
+## 项目结构
+
+```
+dsh_to_mcode/
+├── core/                  # 转换核心（零 npm 依赖，纯 Node）
+│   ├── run.js             # 引擎入口：dsh2mcode / mcode2dsh / list / install（--json 输出）
+│   ├── dsh2mcode.js       # DSH → mcode（agent-plugins 包 / pi extension 两种输出）
+│   ├── mcode2dsh.js       # mcode → DSH（插件包路径 + pi extension 桥接路径）
+│   ├── yaml.js            # DSH preset YAML 子集解析/生成（含 !!js 标签、嵌套 config）
+│   ├── schema.js          # JSON Schema ↔ typebox 转换 + 垫片
+│   ├── extract.js         # JS 源码调用/对象字面量提取（词法级）
+│   ├── mapping.js         # @deepseek-ai/dsh-* 行 ↔ mcode 能力映射表
+│   └── install.js         # 安装器（DSH preset / mcode 插件 + pi extension）
+├── adapters/
+│   ├── dsh/               # DSH 侧适配器（preset + plugins/convert.js，工具注册）
+│   └── mcode/             # mcode 侧适配器（plugin.json + skills/convert-plugin + extension.js）
+├── bin/convert.mjs        # 用户友好 CLI
+├── examples/              # 测试样例（dsh-preset / mcode-plugin / dsh-plugin.js）
+├── test/bridge-test.mjs   # pi 桥接端到端测试（13 项断言）
+└── README.md
+```
+
+## 测试与验证（已实测）
+
+- `node test/bridge-test.mjs`：13/13 通过（pi extension 桥接注册/schema/执行/命令/垫片）
+- 真实转换 DSH 自带 cordis preset（17 行全部映射）
+- **herdr + MCode CLI 全链路实测**：转换产物装入 `~/.minimax/plugins/dsh-preset/` 后，
+  MCode `/plugins` 识别为 Local 插件并 Enabled，技能 `dsh-preset:demo-skill` 可被调用；
+  convert-bridge 插件安装后，MCode 通过 `convert-bridge:convert-plugin` 技能自主完成了一次真实转换。
+
+## 关键路径（本机）
+
+| 侧 | 安装位置 |
+| --- | --- |
+| DSH preset | `~/.dsh/.agent-presets/convert-bridge/` |
+| MCode 插件（Local） | `~/.minimax/plugins/convert-bridge/` |
+| pi extension | `~/.pi/agent/extensions/convert-bridge/` |
+| MiniMax Code settings | `~/.minimax/settings.json`（`extensions` 数组） |

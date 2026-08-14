@@ -1,0 +1,21 @@
+# 演示用 DSH agent preset —— 用于测试 dsh2mcode 转换
+
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    text: |-
+      你是演示预设中的助手。请用中文回答。
+
+- id: tool-ask-user
+  name: '@deepseek-ai/dsh-tool-ask-user'
+
+- id: tool-todo
+  name: '@deepseek-ai/dsh-tool-todo'
+  config:
+    allowParallelInProgress: true
+
+- id: command-compact
+  name: '@deepseek-ai/dsh-command-compact'
+
+- id: local-hello
+  name: ./plugins/hello.js

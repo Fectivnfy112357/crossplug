@@ -1,0 +1,521 @@
+// mcode2dsh.js — mcode（MiniMax Code / pi extension）→ DSH agent preset（零依赖）
+//
+// 输入：
+//   1. pi extension 文件（.js / .ts）
+//   2. mcode 插件包目录（package.json 的 main / index.js / extension.js）
+//
+// 输出：一个自包含的 DSH agent preset：
+//   preset.yml                 — 元数据
+//   agent.cordis.yml           — persona 行 + 桥接插件行（name: ./plugins/bridge.js）
+//   plugins/bridge.js          — 运行时桥接：用 pi-API 垫片调用原 extension 的工厂，
+//                                registerTool → ctx.tools.register，registerCommand → ctx.commands.register
+//   vendor/                    — 原 extension（TS 已剥离类型；typebox 导入重写为本地垫片）
+//   CONVERSION-REPORT.md       — 提取到的工具/命令清单与警告
+//
+// 桥接方案让原插件的 execute/命令逻辑原样运行，无需转译逻辑本身。
+
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { findCalls } = require('./extract.js');
+const { INLINE_BRIDGE_HELPERS, typeboxShimCode } = require('./schema.js');
+
+const EXT_NAMES = ['index.js', 'extension.js', 'main.js', 'index.ts', 'extension.ts', 'main.ts'];
+
+// ── 定位 extension 文件 ──
+
+function locateExtension(dir) {
+  const pkgPath = path.join(dir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (pkg.main) {
+        const main = path.resolve(dir, pkg.main);
+        if (fs.existsSync(main)) return { file: main, pkg };
+      }
+    } catch { /* 忽略坏 package.json */ }
+  }
+  for (const name of EXT_NAMES) {
+    const f = path.join(dir, name);
+    if (fs.existsSync(f)) return { file: f, pkg: undefined };
+  }
+  return undefined;
+}
+
+// ── TS 类型剥离（保守版）──
+
+function stripTypes(source) {
+  let out = source;
+  // 1) 整行类型导入/导出
+  out = out.replace(/^\s*import\s+type\b[^\n]*$/gm, '');
+  out = out.replace(/^\s*export\s+type\b[^\n]*$/gm, '');
+  // 2) interface / type 声明（单行或多行到匹配的 '}'）—— 用括号配对处理多行
+  out = out.replace(/^\s*(export\s+)?interface\s+\w+[^{]*\{[\s\S]*?\n\}/gm, '');
+  out = out.replace(/^\s*(export\s+)?type\s+\w+\s*=[^;]*;/gm, '');
+  // 3) 常见类型标注 `: Type` / `: string` 等
+  out = out.replace(/:\s*(Type\.\w+|string|number|boolean|unknown|any|void|never|object|Array<[^>]*>|Promise<[^>]*>|Record<string,[^>]*>|ExtensionAPI|ExtensionContext|ExtensionCommandContext|JsonValue|StringEnum<[^>]*>)\b/g, '');
+  // 4) `as X` 断言（保留 const 等 enum 场景？as const 也要去）
+  out = out.replace(/\s+as\s+(const|Type|string|number|boolean|unknown|any|never|JsonValue|ExtensionAPI|ExtensionContext)\b/g, '');
+  // 5) 泛型实参 <...>（保守：只处理紧随标识符且内容是类型词汇的）
+  out = out.replace(/([A-Za-z_$][\w$]*)\s*<([A-Za-z_$][\w$]*|Type\.\w+|string|number|boolean|unknown|any|void)(\s*,\s*[^>]+)?>\s*(?=[(=;{])/g, '$1');
+  return out;
+}
+
+function checkSyntax(file) {
+  const r = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+  return r.status === 0 ? { ok: true } : { ok: false, error: (r.stderr || '').trim() };
+}
+
+// ── typebox 导入重写 ──
+
+function rewriteVendorSource(source, baseName, warnings) {
+  let out = source;
+  // 1) 去掉 pi 包的 import type 行
+  out = out.replace(/^\s*import\s+type[^\n]*from\s+["']@earendil-works[^\n]*$/gm, '');
+  out = out.replace(/^\s*import[^\n]*from\s+["']@earendil-works\/pi-(?:coding-agent|ai|tui|agent-core)[^\n]*$/gm, (m) => {
+    warnings.push('移除了 pi 包的运行时导入（桥接环境不提供）：' + m.trim().slice(0, 80));
+    return '';
+  });
+  // 2) typebox 导入 → 本地垫片
+  out = out.replace(/from\s+["']typebox["']/g, 'from "./typebox-shim.js"');
+  if (/from\s+["']typebox["']/.test(source)) warnings.push('typebox 导入已重写为本地垫片 vendor/typebox-shim.js');
+  return out;
+}
+
+// ── 生成 ──
+
+function convert(extensionFile, outDir, opts = {}) {
+  const src = path.resolve(extensionFile);
+  const ext = path.extname(src);
+  const isTs = ext === '.ts';
+  const source = fs.readFileSync(src, 'utf8');
+  const warnings = [];
+
+  // 包元数据（若输入是包目录）
+  let pkgMeta = undefined;
+  const srcDir = path.dirname(src);
+  const pkgPath = path.join(srcDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try { pkgMeta = JSON.parse(fs.readFileSync(pkgPath, 'utf8')); } catch { /* 忽略 */ }
+  }
+
+  // 提取注册信息（用于报告；运行时由桥接器兜底）
+  const tools = [];
+  const commands = [];
+  const events = [];
+  for (const call of findCalls(source, /(?:pi\.)?registerTool/g)) {
+    const m = /name:\s*["']([^"']+)["']/.exec(call.argsText);
+    if (m) tools.push(m[1]);
+  }
+  for (const call of findCalls(source, /(?:pi\.)?registerCommand/g)) {
+    const m = /^\s*["']([^"']+)["']/.exec(call.argsText);
+    if (m) commands.push(m[1]);
+  }
+  for (const call of findCalls(source, /(?:pi\.)?on/g)) {
+    const m = /^\s*["']([^"']+)["']/.exec(call.argsText);
+    if (m) events.push(m[1]);
+  }
+
+  // 名称与描述
+  const base = path.basename(src, ext);
+  const presetId = slugify(pkgMeta ? (pkgMeta.name || base) : base) || 'from-mcode';
+  const presetName = pkgMeta ? pkgMeta.name : base;
+  const presetDesc = pkgMeta && pkgMeta.description ? pkgMeta.description : `由 mcode/pi extension「${base}」转换生成的 DSH agent preset（桥接模式）`;
+
+  // ── vendor 文件准备 ──
+  const vendorDir = path.join(outDir, 'vendor');
+  fs.mkdirSync(vendorDir, { recursive: true });
+  let vendorFileName = path.basename(src);
+  let vendorSource = source;
+  if (isTs) {
+    // 生成剥离类型后的 .js
+    const stripped = stripTypes(source);
+    vendorFileName = path.basename(src, '.ts') + '.js';
+    fs.writeFileSync(path.join(vendorDir, vendorFileName), stripped, 'utf8');
+    fs.copyFileSync(src, path.join(vendorDir, path.basename(src))); // 保留原 .ts
+    const chk = checkSyntax(path.join(vendorDir, vendorFileName));
+    if (!chk.ok) {
+      warnings.push('TS 类型剥离后语法校验失败：' + chk.error.slice(0, 300) + ' —— 请手工把 extension 编译为 JS 后再转换');
+    }
+    warnings.push('TS 源文件已做保守类型剥离（vendor/' + vendorFileName + '），请人工核对');
+  } else {
+    fs.writeFileSync(path.join(vendorDir, vendorFileName), vendorSource, 'utf8');
+  }
+  // 重写：typebox → 本地垫片；pi 运行时导入 → 注释
+  const rewritten = rewriteVendorSource(vendorSource, vendorFileName, warnings);
+  fs.writeFileSync(path.join(vendorDir, vendorFileName), rewritten, 'utf8');
+  if (rewritten.includes('from "./typebox-shim.js"')) {
+    fs.writeFileSync(path.join(vendorDir, 'typebox-shim.js'), typeboxShimCode(), 'utf8');
+  }
+  // 包内 skills 目录
+  const srcSkills = path.join(srcDir, 'skills');
+  const hasSkills = fs.existsSync(srcSkills);
+
+  // ── 生成 agent.cordis.yml ──
+  const personaText = [
+    `你是由 mcode/pi extension「${presetName}」转换而来的 DSH agent。`,
+    `转换模式：运行时桥接 —— 原 extension 的工厂函数在本会话进程中执行，`,
+    `其 registerTool / registerCommand 注册的能力已映射为 DSH 工具与命令。`,
+    presetDesc,
+  ].join('\n');
+
+  const compositionRows = [
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', configText: personaText },
+    { id: 'converted-plugin', name: './plugins/bridge.js' },
+  ];
+  const { renderPresetYaml, renderCompositionYaml } = require('./yaml.js');
+
+  fs.mkdirSync(path.join(outDir, 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'preset.yml'), renderPresetYaml({ name: presetName, description: presetDesc, order: 90 }), 'utf8');
+  fs.writeFileSync(
+    path.join(outDir, 'agent.cordis.yml'),
+    renderCompositionYaml(compositionRows, [
+      '由 dsh_to_mcode (core/mcode2dsh.js) 生成 —— 桥接自 pi extension ' + path.basename(src),
+      '桥接插件（plugins/bridge.js）在本 preset 目录内自包含，零 npm 依赖。',
+      '原 extension 与剥离/重写后的副本在 vendor/。',
+    ]),
+    'utf8',
+  );
+
+  // ── 生成 plugins/bridge.js ──
+  const bridge = renderBridge(presetId, vendorFileName, tools, commands, events, warnings);
+  fs.writeFileSync(path.join(outDir, 'plugins', 'bridge.js'), bridge, 'utf8');
+
+  // ── 报告 ──
+  const report = [
+    `# 转换报告：mcode/pi extension → DSH agent preset`,
+    '',
+    `- 来源: ${src}`,
+    `- preset id（建议目录名）: ${presetId}`,
+    `- 生成时间: ${new Date().toISOString()}`,
+    '',
+    `## 识别到的注册`,
+    '',
+    `- 工具（${tools.length}）: ${tools.map((t) => '`' + t + '`').join('、') || '（未识别到）'}`,
+    `- 命令（${commands.length}）: ${commands.map((c) => '/' + c).join('、') || '（未识别到）'}`,
+    `- 事件（${events.length}）: ${events.map((e) => '`' + e + '`').join('、') || '（未识别到）'}`,
+    '',
+    `## 警告`,
+    '',
+    ...(warnings.length ? warnings.map((w) => `- ${w}`) : ['（无）']),
+    '',
+    `## 说明`,
+    '',
+    `- 运行时桥接器会把 pi 的 registerTool 映射为 DSH 工具注册（参数 schema 自动转换，输出为宽松 JSON）。`,
+    `- registerCommand 映射为 DSH 斜杠命令（handler 包装为 CommandResult）。`,
+    `- pi 的 on()/registerShortcut/registerFlag/registerProvider/ui 目前为安全空操作，事件语义无法 1:1 对应。`,
+    `- 工具 execute 中引用的 pi 运行时 API（如 ctx.ui）由垫片提供最小实现，复杂交互需人工适配。`,
+    '',
+  ].join('\n') + '\n';
+  fs.writeFileSync(path.join(outDir, 'CONVERSION-REPORT.md'), report, 'utf8');
+
+  return {
+    kind: 'mcode-extension',
+    source: src,
+    out: outDir,
+    presetId,
+    presetName,
+    tools: tools.length,
+    commands: commands.length,
+    events: events.length,
+    warnings: warnings.length,
+    reportFile: path.join(outDir, 'CONVERSION-REPORT.md'),
+  };
+}
+
+function renderBridge(presetId, vendorFileName, tools, commands, events, warnings) {
+  const toolList = JSON.stringify(tools, null, 2);
+  const commandList = JSON.stringify(commands, null, 2);
+  const eventList = JSON.stringify(events, null, 2);
+  return `// 由 dsh_to_mcode (core/mcode2dsh.js) 生成的运行时桥接插件。
+// 零 npm 依赖：只用 DSH 的 ctx 服务（tools / commands）与 node 内置能力。
+// 它加载 vendor/${vendorFileName}（原 pi extension），用 pi-API 垫片调用其默认导出工厂，
+// 把 registerTool / registerCommand 映射为 DSH 注册。
+
+${INLINE_BRIDGE_HELPERS}
+function piShim(ctx, log) {
+  const tools = ctx.get('tools');
+  const commands = ctx.get('commands');
+  const registered = [];
+  const warned = new Set();
+  const warnOnce = (what) => {
+    if (warned.has(what)) return;
+    warned.add(what);
+    log('[bridge] ' + what);
+  };
+  const shimCtx = {
+    ui: {
+      notify: (msg) => log('[bridge:ui.notify] ' + String(msg)),
+      setStatus: (key, text) => log('[bridge:ui.status] ' + key + ' = ' + text),
+      setWidget: (key, lines) => log('[bridge:ui.widget] ' + key),
+      confirm: async () => true,
+      input: async (question) => { log('[bridge:ui.input] ' + question); return ''; },
+      select: async () => null,
+      custom: () => { warnOnce('ctx.ui.custom 无 DSH 对应，已空操作'); return { render() {} }; },
+    },
+    session: {},
+  };
+
+  const api = {
+    registerTool(t) {
+      if (!t || typeof t.name !== 'string') { warnOnce('registerTool 缺少 name，跳过'); return; }
+      if (!tools) { warnOnce('DSH tools 服务不可用，工具 ' + t.name + ' 未注册'); return; }
+      try {
+        const schema = tbToJsonSchema(t.parameters);
+        tools.register({
+          name: t.name,
+          description: t.description || '',
+          parameters: schema,
+          output: {
+            schema: {},
+            render(_args, value) {
+              let text = '';
+              if (value && typeof value === 'object' && Array.isArray(value.content)) {
+                text = value.content.map((c) => (c && typeof c.text === 'string' ? c.text : JSON.stringify(c))).join('\\n');
+              } else {
+                text = JSON.stringify(value, null, 2);
+              }
+              return [{ type: 'text', text }];
+            },
+          },
+          async execute(args, exec) {
+            if (typeof t.execute !== 'function') {
+              return { content: [{ type: 'text', text: '[桥接桩] ' + t.name + ' 未提供 execute' }], details: {} };
+            }
+            try {
+              const r = await t.execute(exec.callId, args, exec.signal, undefined, shimCtx);
+              if (r && typeof r === 'object' && Array.isArray(r.content)) return r;
+              return r;
+            } catch (e) {
+              throw new Error('[bridge:' + t.name + '] ' + (e && e.message ? e.message : String(e)));
+            }
+          },
+        });
+        registered.push('tool:' + t.name);
+      } catch (e) {
+        log('[bridge] 工具 ' + t.name + ' 注册失败: ' + e.message);
+      }
+    },
+    registerCommand(name, def) {
+      if (!commands || !name) { warnOnce('commands 服务不可用或命令缺名: ' + name); return; }
+      try {
+        commands.register({
+          name,
+          description: (def && def.description) || '',
+          async handler(invocation) {
+            try {
+              const r = await def.handler((invocation.rawInput || '').trim(), shimCtx);
+              const text = typeof r === 'string' ? r : r === undefined || r === null ? '' : JSON.stringify(r, null, 2);
+              return { kind: 'success', text };
+            } catch (e) {
+              return { kind: 'error', text: '[bridge:' + name + '] ' + (e && e.message ? e.message : String(e)) };
+            }
+          },
+        });
+        registered.push('command:' + name);
+      } catch (e) {
+        log('[bridge] 命令 /' + name + ' 注册失败: ' + e.message);
+      }
+    },
+    registerShortcut: (s) => warnOnce('registerShortcut 无 DSH 对应，已跳过: ' + JSON.stringify(s)),
+    registerFlag: (f) => warnOnce('registerFlag 无 DSH 对应，已跳过: ' + JSON.stringify(f)),
+    registerProvider: (p) => warnOnce('registerProvider 无 DSH 对应，已跳过: ' + JSON.stringify(p)),
+    appendEntry: () => warnOnce('appendEntry 无 DSH 对应，已跳过'),
+    on(event, handler) {
+      warnOnce('pi 事件 ' + event + ' 无 1:1 DSH 事件，监听已跳过（逻辑保留在 vendor 文件中）');
+    },
+  };
+
+  return { api, registered, shimCtx };
+}
+
+export default {
+  async apply(ctx) {
+    const log = (msg) => { try { console.log('[convert-bridge:' + ${JSON.stringify(presetId)} + ']', msg); } catch { /* 忽略 */ } };
+    try {
+      const mod = await import('../vendor/${vendorFileName}');
+      const factory = mod && (mod.default !== undefined ? mod.default : mod);
+      if (typeof factory !== 'function') {
+        log('vendor/${vendorFileName} 没有默认导出工厂，无法桥接');
+        return;
+      }
+      const { api, registered } = piShim(ctx, log);
+      await factory(api);
+      log('桥接完成，注册了: ' + (registered.length ? registered.join(', ') : '（无）'));
+    } catch (e) {
+      log('桥接失败: ' + (e && e.message ? e.stack || e.message : String(e)));
+    }
+  },
+};
+
+// ── 生成期提取的注册清单（仅报告参考）──
+// tools: ${toolList.replace(/\n/g, '\n// ')}
+// commands: ${commandList.replace(/\n/g, '\n// ')}
+// events: ${eventList.replace(/\n/g, '\n// ')}
+`;
+}
+
+function slugify(id) {
+  return String(id || 'plugin')
+    .toLowerCase()
+    .replace(/^@/, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+// ═══ 模式二：MCode 插件包（agent-plugins / MiniMax / Claude 兼容 manifest）→ DSH preset ═══
+
+const PLUGIN_MANIFESTS = [
+  { file: 'plugin.json', kind: 'AGENT_PLUGINS_V1' },
+  { file: path.join('.minimax-plugin', 'plugin.json'), kind: 'MINIMAX' },
+  { file: path.join('.claude-plugin', 'plugin.json'), kind: 'CLAUDE_CODE' },
+];
+
+function hasPluginManifest(dir) {
+  return PLUGIN_MANIFESTS.some((m) => fs.existsSync(path.join(dir, m.file)));
+}
+
+function convertPluginPackage(srcDir, outDir) {
+  const entry = PLUGIN_MANIFESTS.find((m) => fs.existsSync(path.join(srcDir, m.file)));
+  if (!entry) throw new Error('目录中没有插件 manifest（plugin.json / .minimax-plugin/plugin.json / .claude-plugin/plugin.json）');
+  const manifestPath = path.join(srcDir, entry.file);
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (e) {
+    throw new Error(`插件 manifest 解析失败: ${manifestPath}（${e.message}）`);
+  }
+  const name = manifest.name || path.basename(srcDir);
+  const description = manifest.description || `由 mcode 插件「${name}」转换生成的 DSH agent preset`;
+  const presetId = slugify(name) || 'from-mcode-plugin';
+  const warnings = [];
+
+  // skills/ 目录复制（名字规范化）
+  const srcSkills = path.join(srcDir, 'skills');
+  const hasSkills = fs.existsSync(srcSkills);
+  if (hasSkills) {
+    fs.mkdirSync(path.join(outDir, 'skills'), { recursive: true });
+    for (const child of fs.readdirSync(srcSkills, { withFileTypes: true })) {
+      if (!child.isDirectory()) continue;
+      const safe = slugify(child.name) || 'skill';
+      copyDir(path.join(srcSkills, child.name), path.join(outDir, 'skills', safe));
+      if (safe !== child.name) warnings.push(`skill 目录「${child.name}」重命名为 ${safe}`);
+    }
+  }
+
+  // mcp.json 读取（仅报告，DSH 侧 MCP 需另行配置）
+  const mcpPath = path.join(srcDir, 'mcp.json');
+  const mcpNames = [];
+  if (fs.existsSync(mcpPath)) {
+    try {
+      const mcp = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+      mcpNames.push(...Object.keys(mcp.mcpServers || {}));
+    } catch { /* 忽略坏 mcp.json */ }
+  }
+  const claudeMcp = path.join(srcDir, '.mcp.json');
+  if (fs.existsSync(claudeMcp)) {
+    try {
+      const mcp = JSON.parse(fs.readFileSync(claudeMcp, 'utf8'));
+      mcpNames.push(...Object.keys(mcp.mcpServers || {}));
+    } catch { /* 忽略 */ }
+  }
+
+  // 生成 preset
+  const personaText = [
+    `你是由 mcode 插件「${name}」转换而来的 DSH agent（manifest: ${entry.kind}）。`,
+    `插件携带的 skills 已挂载到本 preset（skills/ 目录）。`,
+    description,
+  ].join('\n');
+
+  const compositionRows = [
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', configText: personaText },
+  ];
+  if (hasSkills) {
+    compositionRows.push({
+      id: 'skill-filesystem',
+      name: '@deepseek-ai/dsh-skill-filesystem',
+      configScalarList: {
+        key: 'customSkillDirs',
+        items: ['!!js "process.getBuiltinModule(\'node:url\').fileURLToPath(new URL(\'skills/\', baseUrl))"'],
+      },
+    });
+  }
+  const { renderPresetYaml, renderCompositionYaml } = require('./yaml.js');
+
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'preset.yml'), renderPresetYaml({ name, description, order: 90 }), 'utf8');
+  fs.writeFileSync(
+    path.join(outDir, 'agent.cordis.yml'),
+    renderCompositionYaml(compositionRows, [
+      `由 dsh_to_mcode (core/mcode2dsh.js) 生成 —— 转换自 mcode 插件包 ${path.basename(srcDir)}（manifest: ${entry.kind}）`,
+      '插件 skills 已复制到本 preset 的 skills/，由 dsh-skill-filesystem 挂载。',
+      '插件中的 MCP 服务器不随 preset 迁移，需在 DSH 侧另行配置（见 CONVERSION-REPORT.md）。',
+    ]),
+    'utf8',
+  );
+
+  // 报告
+  const report = [
+    `# 转换报告：mcode 插件包 → DSH agent preset`,
+    '',
+    `- 来源: ${srcDir}`,
+    `- manifest: ${manifestPath}（${entry.kind}）`,
+    `- 插件名: ${name}`,
+    `- preset id（建议目录名）: ${presetId}`,
+    `- 生成时间: ${new Date().toISOString()}`,
+    '',
+    `## 能力映射`,
+    '',
+    `- skills（${hasSkills ? '已复制到 preset skills/' : '无'}）`,
+    `- MCP 服务器（${mcpNames.length ? mcpNames.join('、') : '无'}）：DSH 侧不支持从插件包自动迁移 MCP，需在 DSH 配置中手工添加。`,
+    `- apps / extensions 字段：不在转换范围内。`,
+    '',
+    `## 警告`,
+    '',
+    ...(warnings.length ? warnings.map((w) => `- ${w}`) : ['（无）']),
+    '',
+  ].join('\n') + '\n';
+  fs.writeFileSync(path.join(outDir, 'CONVERSION-REPORT.md'), report, 'utf8');
+
+  return {
+    kind: 'mcode-plugin-package',
+    source: srcDir,
+    out: outDir,
+    presetId,
+    presetName: name,
+    manifestKind: entry.kind,
+    skills: hasSkills,
+    mcpServers: mcpNames,
+    warnings: warnings.length,
+    reportFile: path.join(outDir, 'CONVERSION-REPORT.md'),
+  };
+}
+
+function copyDir(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const child of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, child.name);
+    const d = path.join(dst, child.name);
+    if (child.isDirectory()) copyDir(s, d);
+    else if (child.isFile()) fs.copyFileSync(s, d);
+  }
+}
+
+// ═══ 入口 ═══
+
+function convertInput(src, outDir) {
+  const stat = fs.statSync(src);
+  if (stat.isDirectory()) {
+    if (hasPluginManifest(src)) return convertPluginPackage(src, outDir);
+    const found = locateExtension(src);
+    if (!found) throw new Error(`目录中没有找到 extension 文件（index.js/extension.js/main.js/index.ts 等）: ${src}`);
+    return convert(found.file, outDir, { pkg: found.pkg });
+  }
+  if (stat.isFile()) return convert(src, outDir);
+  throw new Error(`无法识别的输入: ${src}`);
+}
+
+module.exports = { convert: convertInput, locateExtension, stripTypes, convertPluginPackage, hasPluginManifest };

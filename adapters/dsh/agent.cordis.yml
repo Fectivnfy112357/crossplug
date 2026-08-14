@@ -1,0 +1,22 @@
+# 插件转换桥（DSH ↔ mcode）— 由 dsh_to_mcode 项目安装
+#
+# 本 preset 提供两个模型工具（convert_plugin / convert_list），
+# 把 DSH 插件（agent preset 目录或插件源码）转换为 mcode（MiniMax Code / pi）
+# 插件包，以及把 mcode 插件（pi extension / 插件包）转换为 DSH agent preset。
+#
+# 转换核心（core/）随 preset 一起安装在本目录下，零 npm 依赖。
+
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    text: |-
+      你运行在「插件转换桥」preset 上：你可以在 DSH 与 mcode（MiniMax Code / pi）之间双向转换插件。
+
+      - convert_plugin：direction=dsh2mcode 时输入 DSH agent preset 目录或插件源码文件；direction=mcode2dsh 时输入 pi extension 文件或插件包目录。可选 installSide=dsh|mcode 直接把转换结果安装到目标侧。
+      - convert_list：列出 DSH（~/.dsh/.agent-presets + 部署自带）与 mcode（~/.minimax/plugins + ~/.pi/agent/extensions）两侧的插件。
+
+      转换是"脚手架 + 映射"，不是完全自动等价：无法映射的能力会生成带说明的桩，
+      报告文件 CONVERSION-REPORT.md 会说明每一行的映射结论。技能双方已通过 ~/.agents/skills 共享，无需转换。
+
+- id: convert-bridge
+  name: ./plugins/convert.js

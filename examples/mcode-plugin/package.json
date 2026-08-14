@@ -1,0 +1,10 @@
+{
+  "name": "example-mcode-plugin",
+  "version": "1.0.0",
+  "description": "演示用 mcode / pi 插件包：注册两个工具、一个命令，并订阅一个事件。",
+  "type": "module",
+  "main": "extension.js",
+  "dependencies": {
+    "typebox": "^0.35.0"
+  }
+}

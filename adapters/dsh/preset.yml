@@ -1,0 +1,3 @@
+name: 插件转换桥 (DSH ↔ mcode)
+description: 在 DSH 与 mcode（MiniMax Code / pi）之间双向转换插件：DSH agent preset / 插件源码 → mcode 插件包，mcode extension / 插件包 → DSH agent preset。由 dsh_to_mcode 项目安装。
+order: 90
