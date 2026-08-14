@@ -1,0 +1,10 @@
+{
+  "name": "example-mcode-plugin-events",
+  "version": "1.0.0",
+  "description": "事件桥接测试样例：before_agent_start / turn_end / tool_call / tool_result",
+  "type": "module",
+  "main": "extension.js",
+  "dependencies": {
+    "typebox": "^0.35.0"
+  }
+}

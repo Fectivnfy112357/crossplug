@@ -25,9 +25,9 @@ const ROW_MAP = {
   'tool-fs-search': { kind: 'builtin', pi: 'pi 自带 grep/glob 搜索能力', note: '' },
 
   // ── 任务 / 后台 / 目标 ──
-  'tool-todo': { kind: 'tool', pi: 'pi 无任务清单工具；生成同名桩，逻辑需移植', note: 'execute 为占位实现' },
+  'tool-todo': { kind: 'tool', pi: 'pi 无内建任务清单工具；生成同名桩，逻辑需移植（pi 可用 appendEntry + details 自建持久状态）', note: 'execute 为占位实现' },
   'tool-jobs': { kind: 'warn', pi: 'pi 无后台任务注册表对应', note: '' },
-  'tool-goal': { kind: 'warn', pi: 'pi 无 goal 机制（无计划模式/持续目标），由模型自行跟进', note: '' },
+  'tool-goal': { kind: 'warn', pi: 'pi 无 goal 服务对应；会话树与 setLabel 可作轻量替代，持续目标由模型自行跟进', note: '' },
 
   // ── 网络 ──
   'tool-web': { kind: 'builtin', pi: 'pi 自带网页搜索/抓取能力（如配置了 web 搜索）', note: '' },
@@ -37,19 +37,21 @@ const ROW_MAP = {
   'tool-ask-user': { kind: 'tool', pi: 'pi 用 ctx.ui.confirm/input 表达；生成桩工具并注释对应 ctx.ui 用法', note: '建议改写成 ctx.ui 交互' },
 
   // ── 委派 / 工作流 ──
-  'tool-subagent': { kind: 'warn', pi: 'pi 默认无子代理机制（设计如此），任务拆解由模型自行完成', note: '' },
-  'tool-subagent-control': { kind: 'warn', pi: '无对应', note: '' },
-  'tool-subagent-list-agents': { kind: 'warn', pi: '无对应', note: '' },
-  'tool-workflow': { kind: 'warn', pi: '无 workflow 引擎对应', note: '' },
-  'tool-ralph': { kind: 'warn', pi: '无 fresh-agent 循环对应', note: '' },
+  // pi 官方 examples/extensions/ 有 subagent/（registerTool + exec）与 plan-mode/
+  // 完整实现——以下能力不是"pi 没有"，而是"pi 用扩展自行实现"。
+  'tool-subagent': { kind: 'warn', pi: 'pi 无内建子代理工具；但扩展可自行实现（pi 官方示例 examples/extensions/subagent/：registerTool + exec）', note: '' },
+  'tool-subagent-control': { kind: 'warn', pi: '无直接对应；扩展自建子代理时可用 pi.getAllTools() 自省 + setActiveTools 控制', note: '' },
+  'tool-subagent-list-agents': { kind: 'warn', pi: '无直接对应；pi.getAllTools() 返回全部工具元数据（含 sourceInfo）可作自省', note: '' },
+  'tool-workflow': { kind: 'warn', pi: '无 workflow 引擎内建；可用动态工具加载（setActiveTools 纯增量）模拟按需能力', note: '' },
+  'tool-ralph': { kind: 'warn', pi: '无 fresh-agent 循环内建；扩展可自行实现（registerTool + sendUserMessage 接力）', note: '' },
 
   // ── Cordis 自指 ──
   'tool-cordis': { kind: 'warn', pi: '无对应：pi 没有运行时内省工具', note: '' },
 
   // ── 规划 / 压缩 / 委派分组（组合概念）──
-  planning: { kind: 'note', pi: 'plan mode 是 DSH 会话概念；pi 无计划模式（设计如此）', note: '' },
-  compaction: { kind: 'note', pi: '上下文压缩由 pi 自带管理', note: '' },
-  delegation: { kind: 'note', pi: '子代理/工作流无对应', note: '' },
+  planning: { kind: 'note', pi: 'pi 无内建 plan mode；但扩展可实现（pi 官方示例 examples/extensions/plan-mode/：registerCommand + registerShortcut + registerFlag + setActiveTools）', note: '' },
+  compaction: { kind: 'note', pi: '上下文压缩由 pi 自带管理（session_before_compact / session_compact 事件可自定义）', note: '' },
+  delegation: { kind: 'note', pi: '子代理/工作流无内建，可经扩展实现（见 tool-subagent 一行）', note: '' },
 
   // ── 命令 ──
   'command-compact': { kind: 'command', pi: '生成 /compact 桩命令', note: 'pi 自带压缩；桩仅提示' },

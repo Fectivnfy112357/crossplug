@@ -55,7 +55,9 @@ node "<插件目录>/core/run.js" dsh2mcode <DSH preset目录|插件源码文件
 node "<插件目录>/core/run.js" mcode2dsh <MCode插件包目录|pi extension文件> [--out <目录>]
 ```
 
-（pi extension 方式另提供 `/convert-dsh` / `/convert-mcode` / `/convert-list` 命令，仅独立 pi CLI 有效——MiniMax Code 不加载 pi extension。）
+（pi extension 方式另提供 `/convert-dsh` / `/convert-mcode` / `/convert-list` 命令。
+MiniMax Code 通过 `~/.minimax/settings.json` 的 `extensions` 数组加载这些 extension——
+`install mcode` 时由安装器自动写入该数组（见 `core/install.js`），扩展即可跨会话常驻。）
 
 ---
 
@@ -81,6 +83,13 @@ node "<插件目录>/core/run.js" mcode2dsh <MCode插件包目录|pi extension�
 
 > 插件包中的 **MCP 服务器**不随 preset 迁移（DSH 侧需另行配置），报告会列出。
 
+**事件映射**：以两侧权威事件词汇为准（`doc/dsh-plugin-spec.md` §9 / `doc/mcode-plugin-spec.md` §5.2）：
+
+- **1:1 桥接**：`system-prompt/assemble` ↔ `before_agent_start`（system prompt 增补）；`session/event`(turn/end) ↔ `turn_end`
+- **弱/只读转发**（mcode2dsh）：`turn_start` / `tool_call` / `tool_result` / `message_start` / `message_end` → `session/event` 子事件（pi 的 block/结果改写能力不生效）
+- **stub / 丢失**：其余事件生成桩或在报告标注（含 deprecated 旧名 `tools/pre-execute`、`tools/result`、`message/send`）
+- 待 mcode 确认的语义细节：`doc/event-mapping-questions.md`
+
 ---
 
 ## 项目结构
@@ -101,7 +110,13 @@ crossplug/
 │   └── mcode/             # mcode 侧适配器（plugin.json + skills/convert-plugin + extension.js）
 ├── bin/convert.mjs        # 用户友好 CLI
 ├── examples/              # 测试样例（dsh-preset / mcode-plugin / dsh-plugin.js）
-├── test/bridge-test.mjs   # pi 桥接端到端测试（13 项断言）
+├── test/bridge-test.mjs      # pi 桥接端到端测试（13 项断言）
+├── test/event-bridge-test.mjs # 事件桥接测试（session/event 分发 + StringEnum 往返）
+├── test/schema-test.mjs       # StringEnum 生成/往返单测
+├── doc/
+│   ├── dsh-plugin-spec.md          # DSH 插件体系详细规范（权威事件词汇见 §9）
+│   ├── mcode-plugin-spec.md        # mcode 插件体系详细规范（mcode 侧输出）
+│   └── event-mapping-questions.md  # 事件映射疑问清单（待 mcode 确认）
 └── README.md
 ```
 
@@ -111,6 +126,8 @@ crossplug/
 ## 测试与验证（已实测）
 
 - `node test/bridge-test.mjs`：13/13 通过（pi extension 桥接注册/schema/执行/命令/垫片）
+- `node test/event-bridge-test.mjs`：10/10 通过（session/event 子事件分发、StringEnum 往返、system-prompt 注入）
+- `node test/schema-test.mjs`：7/7 通过（StringEnum 生成/往返、INLINE 提取）
 - 真实转换 DSH 自带 cordis preset（17 行全部映射）
 - **herdr + MCode CLI 全链路实测**：转换产物装入 `~/.minimax/plugins/dsh-preset/` 后，
   MCode `/plugins` 识别为 Local 插件并 Enabled，技能 `dsh-preset:demo-skill` 可被调用；

@@ -56,10 +56,26 @@ function installDsh(opts = {}) {
 }
 
 // ── 安装到 mcode：agent-plugins 插件（~/.minimax/plugins/crossplug/）+ pi extension ──
+//
+// 两种入口：
+//   A) 不传 srcDir：把 adapters/mcode/ 装为 crossplug 自身（默认）
+//   B) 传 srcDir：把 dsh2mcode 转换产物（已是 agent-plugins 1.0.0 格式）整目录装到
+//      ~/.minimax/plugins/<name>/，name 从 srcDir/plugin.json 读
+
+function readPluginNameFromDir(srcDir) {
+  const pj = path.join(srcDir, 'plugin.json');
+  if (!fs.existsSync(pj)) return null;
+  try {
+    const obj = JSON.parse(fs.readFileSync(pj, 'utf8'));
+    return obj && typeof obj.name === 'string' ? obj.name : null;
+  } catch { return null; }
+}
 
 function installMcode(opts = {}) {
-  const extName = opts.extName || 'crossplug';
-  const srcExt = path.join(ADAPTERS_DIR, 'mcode');
+  const srcDir = opts.srcDir; // 转换产物目录（新）
+  const isFromConvert = !!(srcDir && fs.existsSync(srcDir));
+  const extName = opts.extName || (isFromConvert ? (readPluginNameFromDir(srcDir) || 'converted-plugin') : 'crossplug');
+  const srcExt = isFromConvert ? srcDir : path.join(ADAPTERS_DIR, 'mcode');
   if (!fs.existsSync(path.join(srcExt, 'extension.js'))) {
     throw new Error(`适配器缺失: ${path.join(srcExt, 'extension.js')}`);
   }
@@ -72,40 +88,84 @@ function installMcode(opts = {}) {
   }
   fs.rmSync(pluginDir, { recursive: true, force: true });
   fs.mkdirSync(pluginDir, { recursive: true });
-  for (const f of ['plugin.json', 'extension.js']) {
-    const s = path.join(srcExt, f);
-    if (fs.existsSync(s)) fs.copyFileSync(s, path.join(pluginDir, f));
+  if (isFromConvert) {
+    // 转换产物整目录复制（plugin.json / mcp.json / mcp-server.js / skills/ / vendor/ 都带上）
+    copyDir(srcExt, pluginDir);
+    // core/ 不是 mcp 运行时需要的，转换产物里通常没有，无需额外补
+  } else {
+    // 老路径：adapters/mcode/ → crossplug 自身
+    for (const f of ['plugin.json', 'extension.js']) {
+      const s = path.join(srcExt, f);
+      if (fs.existsSync(s)) fs.copyFileSync(s, path.join(pluginDir, f));
+    }
+    copyDir(path.join(srcExt, 'skills'), path.join(pluginDir, 'skills'));
+    copyDir(CORE_DIR, path.join(pluginDir, 'core'));
   }
-  copyDir(path.join(srcExt, 'skills'), path.join(pluginDir, 'skills'));
-  copyDir(CORE_DIR, path.join(pluginDir, 'core'));
   installed.push(`插件包: ${pluginDir}（/plugins → Local 可见）`);
 
-  // 2) pi extension（~/.pi/agent/extensions/ 或自定义目录）+ settings.json
-  const extDir = opts.extDir || path.join(piHome(), 'agent', 'extensions', extName);
-  fs.mkdirSync(path.dirname(extDir), { recursive: true });
-  if (fs.existsSync(extDir) && !opts.force) {
-    throw new Error(`pi 扩展目录已存在（使用 --force 覆盖）: ${extDir}`);
+  // 2) pi extension
+  //    - 非 srcDir 路径：装 crossplug 自身到 pi（老行为）
+  //    - srcDir 路径：转换产物的 extension.js 含事件桥接（如 before_agent_start），
+  //      自动注入系统提示词的能力靠 pi 端跑出来；这里也把 extension.js 装到 pi 端 + 写入 settings.json
+  let extDir = null;
+  if (!isFromConvert) {
+    extDir = opts.extDir || path.join(piHome(), 'agent', 'extensions', extName);
+    fs.mkdirSync(path.dirname(extDir), { recursive: true });
+    if (fs.existsSync(extDir) && !opts.force) {
+      throw new Error(`pi 扩展目录已存在（使用 --force 覆盖）: ${extDir}`);
+    }
+    fs.rmSync(extDir, { recursive: true, force: true });
+    copyDir(srcExt, extDir);
+    copyDir(CORE_DIR, path.join(extDir, 'core'));
+    fs.rmSync(path.join(extDir, 'plugin.json'), { force: true }); // pi 侧不需要 manifest
+    fs.rmSync(path.join(extDir, 'skills'), { recursive: true, force: true });
+    installed.push(`pi extension: ${extDir}`);
+  } else {
+    // srcDir 路径：装到 ~/.pi/agent/extensions/<name>/（只放 extension.js + vendor/，不需要 plugin.json / mcp.json / skills/）
+    const srcExtJs = path.join(srcExt, 'extension.js');
+    if (fs.existsSync(srcExtJs)) {
+      extDir = opts.extDir || path.join(piHome(), 'agent', 'extensions', extName);
+      fs.mkdirSync(path.dirname(extDir), { recursive: true });
+      if (fs.existsSync(extDir) && !opts.force) {
+        // 已经在；保留现有，跳过
+        installed.push(`pi extension: 已存在 ${extDir}（保留；想重装用 --force）`);
+      } else {
+        fs.rmSync(extDir, { recursive: true, force: true });
+        fs.mkdirSync(extDir, { recursive: true });
+        // extension.js 自身
+        fs.copyFileSync(srcExtJs, path.join(extDir, 'extension.js'));
+        // vendor/（被 extension.js import）
+        const srcVendor = path.join(srcExt, 'vendor');
+        if (fs.existsSync(srcVendor)) {
+          copyDir(srcVendor, path.join(extDir, 'vendor'));
+        }
+        // typebox-shim.js（被 extension.js import）
+        const srcTypebox = path.join(srcExt, 'typebox-shim.js');
+        if (fs.existsSync(srcTypebox)) {
+          fs.copyFileSync(srcTypebox, path.join(extDir, 'typebox-shim.js'));
+        }
+        installed.push(`pi extension: ${extDir}（含 before_agent_start 等事件桥接）`);
+      }
+    } else {
+      installed.push(`pi extension: 转换产物无 extension.js，跳过 pi 端安装`);
+    }
   }
-  fs.rmSync(extDir, { recursive: true, force: true });
-  copyDir(srcExt, extDir);
-  copyDir(CORE_DIR, path.join(extDir, 'core'));
-  fs.rmSync(path.join(extDir, 'plugin.json'), { force: true }); // pi 侧不需要 manifest
-  fs.rmSync(path.join(extDir, 'skills'), { recursive: true, force: true });
-  installed.push(`pi extension: ${extDir}`);
 
-  // 写入 MiniMax Code 的 settings.json（extensions 数组），若存在
+  // 写入 MiniMax Code 的 settings.json（extensions 数组），仅当 extDir 有值
   const mmSettings = path.join(minimaxHome(), 'settings.json');
-  let settings = {};
-  if (fs.existsSync(mmSettings)) {
-    try { settings = JSON.parse(fs.readFileSync(mmSettings, 'utf8')); } catch { settings = {}; }
+  if (extDir) {
+    let settings = {};
+    if (fs.existsSync(mmSettings)) {
+      try { settings = JSON.parse(fs.readFileSync(mmSettings, 'utf8')); } catch { settings = {}; }
+    }
+    const extFile = path.join(extDir, 'extension.js');
+    const extList = Array.isArray(settings.extensions) ? settings.extensions : [];
+    if (!extList.includes(extFile)) extList.push(extFile);
+    settings.extensions = extList;
+    fs.mkdirSync(minimaxHome(), { recursive: true });
+    fs.writeFileSync(mmSettings, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+    installed.push(`settings: ${mmSettings}`);
   }
-  const extFile = path.join(extDir, 'extension.js');
-  const extList = Array.isArray(settings.extensions) ? settings.extensions : [];
-  if (!extList.includes(extFile)) extList.push(extFile);
-  settings.extensions = extList;
-  fs.mkdirSync(minimaxHome(), { recursive: true });
-  fs.writeFileSync(mmSettings, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-  installed.push(`settings: ${mmSettings}`);
 
   return {
     ok: true,
@@ -113,9 +173,12 @@ function installMcode(opts = {}) {
     extName,
     extDir,
     pluginDir,
-    settingsFile: mmSettings,
+    srcDir: isFromConvert ? srcDir : undefined,
+    settingsFile: extDir ? mmSettings : undefined,
     files: installed,
-    next: '在 MiniMax Code 中打开 /plugins → Local 标签页，安装 crossplug 插件（Enter），Ctrl+R 刷新；pi 侧命令 /convert-dsh 与 /convert-mcode 需重启或 /reload。',
+    next: isFromConvert
+      ? `在 MiniMax Code 中运行 \`mcode plugin enable ${extName}@local\`（或 /plugins UI）即可使用`
+      : '在 MiniMax Code 中打开 /plugins → Local 标签页，安装 crossplug 插件（Enter），Ctrl+R 刷新；pi 侧命令 /convert-dsh 与 /convert-mcode 需重启或 /reload。',
   };
 }
 

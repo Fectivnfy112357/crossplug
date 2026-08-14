@@ -132,7 +132,10 @@ try {
     if (out) coreArgs.push('--out', out);
     const r = runCore(coreArgs);
     if (printConversion(r) && installSide) {
-      const ir = runCore(['install', '--side', installSide, '--force']);
+      // 把转换产物的实际输出目录传给 install（让 install 装这个目录而不是 crossplug 自身）
+      const installArgs = ['install', '--side', installSide, '--force'];
+      if (r.data && r.data.out) installArgs.push('--src', r.data.out);
+      const ir = runCore(installArgs);
       printInstall(ir);
     }
   } else if (cmd === 'list') {

@@ -15,7 +15,7 @@ const path = require('node:path');
 const { parsePreset } = require('./yaml.js');
 const { classifyRow } = require('./mapping.js');
 const { jsonSchemaToTypeboxCode, typeboxShimCode } = require('./schema.js');
-const { findCalls, propertyValue, propertyMethod, functionText, jsLiteralToValue } = require('./extract.js');
+const { findCalls, propertyValue, jsLiteralToValue } = require('./extract.js');
 
 const TOOL_REGEXES = [
   /harness\.defineTool/g,
@@ -24,14 +24,94 @@ const TOOL_REGEXES = [
   /defineTool/g,
   /registerTool/g,
 ];
-const EVENT_REGEXES = [/ctx\.on\s*\(\s*['"]([^'"]+)['"]/g];
 
-// pi 事件对照表（保守映射；未知事件注释保留）
+// DSH 事件 ↔ pi 事件对照表（2026-08-14 对照 dsh-plugin-spec.md §9 权威会话事件词汇修正）
+//
+// DSH 侧事件分两类：
+//   1. ctx.on 总线事件（插件直接监听，独立于会话日志）：
+//        system-prompt/assemble、session/event、skills/change
+//   2. session/event 流的子事件（ctx.on('session/event', (session, event))，
+//      按 event.type 过滤，payload 在 event.data —— KNOWN_SESSION_EVENT_TYPES）：
+//        turn/start、turn/end、step/start、step/end、user/message、
+//        assistant/message、tool/call、tool/result、todo/write、
+//        agent-preset/selected、command/run、command/done、compaction/* …
+//
+// pi 事件名以 mcode-plugin-spec.md §5.2 为准。
+// bridgeKind：assembly = system-prompt/assemble 形态；turn-end = session/event(turn/end) 形态。
 const EVENT_MAP = {
-  'tools/pre-execute': { pi: 'tool_call', note: 'DSH 是审批瀑布，pi 的 tool_call 是拦截钩子，语义不完全一致' },
-  'tools/result': { pi: 'tool_call', note: '改为在 tool_call 回调中读取结果' },
-  'message/send': { pi: 'session_start', note: '近似映射，需人工核对' },
+  // ── 1:1 可桥接（生成真正的 pi.on wrapper，调原 DSH handler）──
+  'system-prompt/assemble': {
+    pi: 'before_agent_start',
+    bridge: true,
+    bridgeKind: 'assembly',
+    note: 'DSH host 平面每会话组装系统提示，handler(assembly, context, next) 往 assembly.sections.push({name, text})；pi 的 before_agent_start 在每轮 agent 循环前触发，返回 { systemPrompt } 即注入增补（mcode 文档 §5.2 1:1）',
+  },
+  'session/event': {
+    pi: 'turn_end',
+    bridge: true,
+    bridgeKind: 'turn-end',
+    note: 'DSH handler(session, event) 按 event.type 过滤子事件（turn/end 驱动 auto-retain 等）；pi 的 turn_end 在每轮 LLM 响应 + 工具调用完成后触发，桥接为 turn/end 子事件（mcode 文档 §5.2 1:1）',
+  },
+  // ── 弱对应（生成 stub；语义不直通，需人工移植）──
+  'tool/call': { pi: 'tool_call', note: 'DSH 是会话日志子事件（event.type === "tool/call"，append-only 不可拦截）；pi 的 tool_call 可 block。语义不一致，生成 stub' },
+  'tool/result': { pi: 'tool_result', note: 'DSH 是会话日志子事件（event.type === "tool/result"）；pi 的 tool_result 是 middleware 可改结果。语义不一致，生成 stub' },
+  'user/message': { pi: 'message_start', note: 'DSH user/message 是用户消息落库子事件；pi message_start 是消息生命周期，弱对应' },
+  'assistant/message': { pi: 'message_end', note: 'DSH assistant/message 是助手消息落库子事件；pi message_end 可替换消息，弱对应' },
+  'turn/start': { pi: 'turn_start', note: 'DSH turn/start 开轮子事件；pi turn_start 每轮开始，弱对应' },
+  'agent-preset/selected': { pi: 'model_select', note: 'DSH 会话切换 preset（仅日志）；pi model_select 模型切换，弱对应' },
+  'compaction/start': { pi: 'session_before_compact', note: 'DSH 压缩开始子事件；pi 压缩前可取消/自定义 summary，概念对应' },
+  'compaction/end': { pi: 'session_compact', note: 'DSH 压缩完成子事件；pi 压缩完成，概念对应' },
+  'skills/change': { pi: 'resources_discover', note: 'DSH 技能目录变更失效通知（ctx.on 总线，emit 模式）；pi resources_discover 启动/重载时贡献 skillPaths（reason: startup|reload），目录级而非变更级，弱对应' },
+  // ── 旧名兼容（deprecated：DSH 侧不存在这些事件，仅避免旧插件转换产物误报）──
+  'tools/pre-execute': { pi: 'tool_call', note: '[deprecated 事件名] DSH 真实事件是 tool/call（session/event 子事件，append-only）；请源插件改用真实事件名' },
+  'tools/result': { pi: 'tool_result', note: '[deprecated 事件名] DSH 真实事件是 tool/result；请源插件改用真实事件名' },
+  'message/send': { pi: 'message_start', note: '[deprecated 事件名] DSH 真实事件是 user/message / assistant/message；请源插件改用真实事件名' },
 };
+
+
+// 从源文件提取插件 name 字段（兼容 export default { name: 'x' } 和 const name = 'x'）
+function extractPluginName(source) {
+  const re1 = /export\s+default\s*\{[\s\S]*?name\s*:\s*['"]([^'"]+)['"]/;
+  const re2 = /(?:^|\n)\s*(?:const|let|var)\s+name\s*=\s*['"]([^'"]+)['"]/;
+  const m1 = re1.exec(source);
+  if (m1) return m1[1];
+  const m2 = re2.exec(source);
+  if (m2) return m2[1];
+  return null;
+}
+
+// 从源文件提取 inject 字段
+function extractInject(source) {
+  const m = /inject\s*:\s*\[([^\]]*)\]/.exec(source);
+  if (!m) return null;
+  return m[1].split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+}
+
+// 把 DSH 非标准 schema 规范化成标准 JSON Schema
+// DSH: { query: { type: 'string', required: true } }
+// JSON Schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] }
+function normalizeDshSchema(text) {
+  if (!text || typeof text !== 'string') return null;
+  let obj;
+  try { obj = jsLiteralToValue(text); }
+  catch { try { obj = JSON.parse(text); } catch { return null; } }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+  // 已经是标准 JSON Schema（有 type 字段）
+  if (obj.type) return obj;
+  // DSH 形态：每个属性自己带 type
+  const props = {};
+  const required = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v && typeof v === 'object' && 'type' in v) {
+      const { required: isReq, ...rest } = v;
+      props[k] = rest;
+      if (isReq === true) required.push(k);
+    } else {
+      props[k] = v;
+    }
+  }
+  return { type: 'object', properties: props, ...(required.length ? { required } : {}) };
+}
 
 function slugify(id) {
   return String(id || 'plugin')
@@ -279,7 +359,15 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
   const base = path.basename(srcFile, path.extname(srcFile));
   const tools = [];
   const events = [];
+  const lostCapabilities = [];
   const warnings = [];
+
+  // ── 提取源插件的 name / inject（用于命名 plugin + 报告）──
+  const sourcePluginName = extractPluginName(source);
+  const sourceInject = extractInject(source);
+  if (sourceInject && sourceInject.length) {
+    warnings.push(`源插件声明 inject: [${sourceInject.join(', ')}]；本次只模拟 ${JSON.stringify(sourceInject.includes('tools') ? ['tools'] : sourceInject)}，其他服务（agents / effect / on）调用将不工作`);
+  }
 
   // ── 提取工具注册 ──
   // harness.defineTool / harness.registerTool / tools.register / defineTool / registerTool
@@ -302,42 +390,58 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
     const name = propertyValue(args, 'name');
     const description = propertyValue(args, 'description');
     const parameters = propertyValue(args, 'parameters');
-    const execute =
-      propertyMethod(args, 'execute') ||
-      (propertyValue(args, 'execute') && functionText(propertyValue(args, 'execute').value));
     if (!name || name.kind !== 'string') {
       warnings.push(`跳过缺少 name 的注册调用（可能 name 是变量）`);
       continue;
     }
+    // 工具元数据保留下来（name/description/parameters）；
+    // execute 不再字符串内联——改为 vendor 加载 + 模拟 ctx（见 mcp-server.js / extension.js 生成处）。
     tools.push({
       name: name.value,
       description: description && description.kind === 'string' ? description.value : '',
       parametersText: parameters && parameters.kind === 'code' ? parameters.value : '{}',
-      executeText: execute && execute.kind === 'code' ? execute.value : undefined,
     });
   }
 
-  // 2) ctx.on('event', ...) 事件
-  for (const re of EVENT_REGEXES) {
-    for (const call of findCalls(source, re)) {
-      events.push({ event: call.name, argsText: call.argsText });
+  // 2) ctx.on('event', ...) 事件 — 用独立 regex 抽取事件名（不走 findCalls/matchParen，
+  //    因为含 lambda body 的 ctx.on 的 args 含 regex literal + '\u200b' 字符串，matchParen 词法分析扛不住）
+  const EVENT_NAME_RE = /(?:ctx|host|agent|harness|engine)\.on\s*\(\s*(['"])([^'"]+)\1/g;
+  for (const m of source.matchAll(EVENT_NAME_RE)) {
+    const eventName = m[2];
+    if (!eventName) continue;
+    if (events.find((e) => e.event === eventName)) continue; // 去重
+    const mapping = EVENT_MAP[eventName];
+    events.push({ event: eventName });
+    if (!mapping) {
+      lostCapabilities.push(`ctx.on('${eventName}', ...)：mcode 无对应事件，自动触发该能力在转换后丢失（请改手动调用工具或保留 DSH 侧挂载）`);
+      warnings.push(`事件 ${eventName} 无 mcode 对应，转换后该能力丢失`);
+    } else if (mapping.bridge) {
+      // 可桥接：会在 extension.js 里生成真正的 pi.on 包装，不算丢失
+      warnings.push(`事件 ${eventName} → ${mapping.pi}（${mapping.note}）`);
+    } else {
+      warnings.push(`事件 ${eventName} → ${mapping.pi}（${mapping.note}；当前生成 stub，需人工移植业务逻辑）`);
     }
+  }
+
+  if (tools.length === 0 && events.length === 0) {
+    warnings.push('未识别到任何 tools.register / registerTool / ctx.on 调用，请人工检查源插件形态');
   }
 
   // ── 若提取到工具：同时生成 agent-plugins MCP 包（MCode /plugins 可直接安装）──
   let mcpPluginName;
   let mcpToolCount = 0;
   if (tools.length > 0) {
-    mcpPluginName = makePluginName(base.replace(/^dsh-/, '') || base, base);
+    // 优先用源 plugin 自带的 name 字段，其次用源文件名（去 dsh- 前缀）
+    mcpPluginName = makePluginName(sourcePluginName || base.replace(/^dsh-/, '') || base, base);
     const serverName = sanitizeToolName(mcpPluginName) || 'tools';
     writeFileSafe(path.join(outDir, 'plugin.json'), JSON.stringify({
       $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
       name: mcpPluginName,
       version: '0.1.0',
-      description: `由 DSH 插件「${base}」转换：提供 ${tools.length} 个 MCP 工具（${tools.map((t) => t.name).join('、')}）。`,
+      description: `由 DSH 插件「${sourcePluginName || base}」转换：提供 ${tools.length} 个 MCP 工具（${tools.map((t) => t.name).join('、')}）。`,
       author: { name: 'crossplug' },
       keywords: ['dsh', 'converted', 'mcp'],
-      extensions: { crossplug: { source: srcFile, sourceKind: 'dsh-plugin-tools', generatedAt: new Date().toISOString() } },
+      extensions: { crossplug: { source: srcFile, sourceKind: 'dsh-plugin-tools', sourceName: sourcePluginName || undefined, generatedAt: new Date().toISOString() } },
     }, null, 2) + '\n');
     writeFileSafe(path.join(outDir, 'mcp.json'), JSON.stringify({
       $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
@@ -345,37 +449,75 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
         [serverName]: { type: 'stdio', command: 'node', args: ['./mcp-server.js'] },
       },
     }, null, 2) + '\n');
-    writeFileSafe(path.join(outDir, 'mcp-server.js'), renderToolsMcpServer(tools, serverName, base));
+    // vendor/dsh-plugin.js 已经在下面 copyFileSync 写过了；mcp-server.js 用 import + 模拟 ctx 加载它
+    writeFileSafe(path.join(outDir, 'mcp-server.js'), renderToolsMcpServer(tools, serverName, sourcePluginName || base));
     mcpToolCount = tools.length;
   }
 
   // ── 生成 extension.js ──
+  // 关键变化：tools 不再"内联 execute 字符串"，而是 vendor 加载原插件 + 模拟 ctx，让 apply() 内部注册的工具被收集，然后逐个 pi.registerTool 派发。
+  // 闭包（cfg / recall / formatRecall 等）保留在原 apply 作用域里，工具行为真实。
   const lines = [];
   lines.push('// 由 DSH 插件源码转换生成 — 源: ' + srcFile);
   lines.push('// 生成时间: ' + new Date().toISOString());
   lines.push('// 转换器: crossplug (core/dsh2mcode.js, plugin-source 模式)');
   lines.push('//');
-  lines.push('// 工具的执行函数是原样内联的普通 JS；若原函数闭包引用了 ctx/harness/外部变量，');
-  lines.push('// 在 pi 中无法解析 —— 这类工具会标注 [需人工修复]。');
+  lines.push('// 工具执行走 vendor/dsh-plugin.js 加载 + 模拟 ctx 路径，');
+  lines.push('// 闭包（cfg / recall / formatRecall 等）保留在原 apply() 作用域里，行为真实。');
   lines.push('');
+  lines.push('import dshPlugin from "./vendor/dsh-plugin.js";');
   lines.push('import { Type } from "./typebox-shim.js";');
+  lines.push('');
+  lines.push('// DSH 工具注册的元数据缓存（mockCtx.tools.register 时写入）');
+  // 镜像块：与 renderToolsMcpServer 模板中的 mockTools/mockCtx 保持一致（改动需两侧同步）
+  lines.push('const mockTools = {');
+  lines.push('  registered: new Map(),');
+  lines.push('  register(spec) {');
+  lines.push('    this.registered.set(spec.name, spec);');
+  lines.push('    return () => this.registered.delete(spec.name);');
+  lines.push('  },');
+  lines.push('};');
+  lines.push('');
+  lines.push('// 模拟 DSH ctx：tools 真注册；on() 记录 handler（不丢弃），供 before_agent_start 等桥接 wrapper 调');
+  lines.push('const mockCtx = {');
+  lines.push('  get(name) {');
+  lines.push('    if (name === "tools") return mockTools;');
+  lines.push('    if (name === "agents") return { currentInitiator: () => null };');
+  lines.push('    return undefined;');
+  lines.push('  },');
+  lines.push('  _listeners: {},');
+  lines.push('  on(event, handler) {');
+  lines.push('    (this._listeners[event] || (this._listeners[event] = [])).push(handler);');
+  lines.push('  },');
+  lines.push('  effect(fn) { try { fn(); } catch {} },');
+  lines.push('}');
+  lines.push('');
+  lines.push('// 触发原 DSH 插件 apply，populate mockTools');
+  lines.push('try {');
+  lines.push('  // ESM 命名空间对象：真实默认导出在 .default；要兼容：default 是函数 / default 是 { apply } / 直接是函数 / 直接是 { apply }');
+  lines.push('  const target = (dshPlugin && dshPlugin.default) ? dshPlugin.default : dshPlugin;');
+  lines.push('  if (typeof target === "function") target(mockCtx, {});');
+  lines.push('  else if (target && typeof target.apply === "function") target.apply(mockCtx, {});');
+  lines.push('  else throw new Error("vendor 没有 default 导出且无 apply 方法（既不是函数也不是带 apply 的对象）");');
+  lines.push('} catch (err) {');
+  lines.push('  console.error("[crossplug] vendor apply 抛错: " + (err && err.message ? err.message : err));');
+  lines.push('}');
   lines.push('');
   lines.push('export default function (pi) {');
   lines.push('');
 
   for (const t of tools) {
-    let typeboxCode = 'Type.Object({})';
+    let typeboxCode = 'Type.Any()';
     let schemaNote = '';
-    try {
-      const parsed = jsLiteralToValue(t.parametersText);
-      typeboxCode = jsonSchemaToTypeboxCode(parsed);
-    } catch {
+    const norm = normalizeDshSchema(t.parametersText);
+    if (norm) {
       try {
-        const parsed = JSON.parse(t.parametersText);
-        typeboxCode = jsonSchemaToTypeboxCode(parsed);
+        typeboxCode = jsonSchemaToTypeboxCode(norm);
       } catch {
-        schemaNote = '  // 参数无法解析为 JS 字面量（可能是变量），已用 Type.Object({}) 兜底';
+        schemaNote = '  // 参数 schema 规范化后仍无法生成 typebox，已用 Type.Any() 兜底';
       }
+    } else {
+      schemaNote = '  // 参数 schema 无法解析为 JS 字面量/JSON，已用 Type.Any() 兜底';
     }
     lines.push(`  // ── 工具 ${t.name} ──`);
     if (schemaNote) lines.push(schemaNote);
@@ -384,38 +526,95 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
     lines.push(`    label: ${JSON.stringify(t.name)},`);
     lines.push(`    description: ${JSON.stringify(t.description || '（无描述）')},`);
     lines.push(`    parameters: ${typeboxCode},`);
-    if (t.executeText) {
-      lines.push(`    async execute(toolCallId, params, signal, onUpdate, ctx) {`);
-      lines.push(`      // 原 DSH execute 以其自身签名调用（首个参数 = 工具参数，第二个 = exec 上下文）`);
-      lines.push(`      const raw = await (${normalizeFnText(t.executeText)}).call(null, params, { callId: toolCallId, signal, toolCallId });`);
-      lines.push(`      if (raw && typeof raw === 'object' && Array.isArray(raw.content)) return raw;`);
-      lines.push(`      return { content: [{ type: 'text', text: typeof raw === 'string' ? raw : JSON.stringify(raw) }], details: { raw } };`);
-      lines.push(`    },`);
-    } else {
-      lines.push(`    async execute() { return { content: [{ type: 'text', text: ${JSON.stringify('[桩] 原工具 ' + t.name + ' 的 execute 未提取到，需人工移植')} }], details: {} }; },`);
-    }
+    lines.push(`    async execute(toolCallId, params, _signal, _onUpdate, _ctx) {`);
+    lines.push(`      // 从 mockTools 拿原 DSH 工具 spec（vendor apply 已注册），派发到原 execute(args)`);
+    lines.push(`      const spec = mockTools.registered.get(${JSON.stringify(t.name)});`);
+    lines.push(`      if (!spec || typeof spec.execute !== "function") {`);
+    lines.push(`        return { content: [{ type: "text", text: ${JSON.stringify('[crossplug] 原工具 ' + t.name + ' 在 vendor 加载阶段未注册到 tools')} }], details: {} };`);
+    lines.push(`      }`);
+    lines.push(`      try {`);
+    lines.push(`        // 第二参 exec 上下文（callId/signal）传给原工具，保持 DSH 工具契约`);
+    lines.push(`        const raw = await spec.execute(params, { callId: toolCallId, signal: _signal });`);
+    lines.push(`        // 适配 DSH 的 output.render（如有）或直接走 text 通道`);
+    lines.push(`        if (spec.output && typeof spec.output.render === "function") {`);
+    lines.push(`          const rendered = spec.output.render(params, raw);`);
+    lines.push(`          if (Array.isArray(rendered)) return { content: rendered, details: { raw } };`);
+    lines.push(`        }`);
+    lines.push(`        if (raw && typeof raw === "object" && Array.isArray(raw.content)) return { content: raw.content, details: raw.details || {} };`);
+    lines.push(`        const text = raw && typeof raw === "object" && typeof raw.text === "string" ? raw.text : (typeof raw === "string" ? raw : JSON.stringify(raw, null, 2));`);
+    lines.push(`        return { content: [{ type: "text", text }], details: { raw } };`);
+    lines.push(`      } catch (err) {`);
+    lines.push(`        return { content: [{ type: "text", text: ${JSON.stringify('[crossplug] ' + t.name + ' 执行失败: ') + ' + (err && err.message ? err.message : String(err))'} }], details: {} };`);
+    lines.push(`      }`);
+    lines.push(`    },`);
     lines.push(`  });`);
     lines.push('');
   }
 
   for (const ev of events) {
     const mapped = EVENT_MAP[ev.event];
-    if (mapped) {
-      lines.push(`  // ── 事件 ${ev.event} → pi.${mapped.pi}（${mapped.note}）──`);
-      lines.push(`  pi.on(${JSON.stringify(mapped.pi)}, async (_event, ctx) => {`);
-      lines.push(`    // 原 DSH 处理逻辑需人工移植（闭包中的 ctx 服务不可用）`);
-      lines.push(`    ctx.ui.notify('DSH 事件 ' + ${JSON.stringify(ev.event)} + ' 已桥接为桩', 'info');`);
+    if (mapped && mapped.bridge) {
+      if (mapped.bridgeKind === 'turn-end') {
+        // 桥接 pi turn_end → DSH session/event（turn/end 子事件）。
+        // DSH handler 签名 (session, event)，按 event.type 过滤；payload 在 event.data。
+        // 注：mockSession 是占位（无真实消息），deriveMessages 返回空 —— 需要完整消息的
+        // handler 需人工适配（见 doc/event-mapping-questions.md）。
+        lines.push(`  // ── 事件 ${ev.event}(turn/end) → pi.${mapped.pi}（桥接：把 pi turn_end 转成 DSH turn/end 子事件）──`);
+        lines.push(`  pi.on(${JSON.stringify(mapped.pi)}, async (event, _ctx) => {`);
+        lines.push(`    const handlers = (mockCtx._listeners && mockCtx._listeners[${JSON.stringify(ev.event)}]) || [];`);
+        lines.push(`    if (!handlers.length) return;`);
+        lines.push(`    // DSH session/event handler 收到 (session, event)，按 event.type === "turn/end" 过滤`);
+        lines.push(`    const mockSession = { id: "bridged", deriveMessages: () => [] };`);
+        lines.push(`    const dshEvent = { type: "turn/end", seq: 0, time: Date.now(), data: { turn: 0, reason: { kind: "completed" } } };`);
+        lines.push(`    for (const handler of handlers) {`);
+        lines.push(`      try {`);
+        lines.push(`        await handler(mockSession, dshEvent);`);
+        lines.push(`      } catch (err) {`);
+        lines.push(`        console.error("[crossplug] " + ${JSON.stringify(ev.event)} + " handler 抛错: " + (err && err.message ? err.message : err));`);
+        lines.push(`      }`);
+        lines.push(`    }`);
+        lines.push(`  });`);
+        lines.push('');
+      } else {
+        // bridgeKind === 'assembly'：桥接 DSH (assembly, context, next) → pi before_agent_start。
+        // DSH handler 往 assembly.sections.push({name, text})；pi 返回 { systemPrompt } 注入增补。
+        lines.push(`  // ── 事件 ${ev.event} → pi.${mapped.pi}（桥接：调原 DSH handler）──`);
+        lines.push(`  pi.on(${JSON.stringify(mapped.pi)}, async (event, _ctx) => {`);
+        lines.push(`    const handlers = (mockCtx._listeners && mockCtx._listeners[${JSON.stringify(ev.event)}]) || [];`);
+        lines.push(`    if (!handlers.length) return;`);
+        lines.push(`    // 模拟 DSH 的 assembly：原 handler 会往 assembly.sections.push({name, text})`);
+        lines.push(`    const assembly = { sections: [] };`);
+        lines.push(`    const fakeContext = { scope: { _marker: true } };`);
+        lines.push(`    for (const handler of handlers) {`);
+        lines.push(`      try {`);
+        lines.push(`        await handler(assembly, fakeContext, () => {});`);
+        lines.push(`      } catch (err) {`);
+        lines.push(`        console.error("[crossplug] " + ${JSON.stringify(ev.event)} + " handler 抛错: " + (err && err.message ? err.message : err));`);
+        lines.push(`      }`);
+        lines.push(`    }`);
+        lines.push(`    if (!assembly.sections.length) return;`);
+        lines.push(`    // 把 DSH 注入的 sections 合并成 system prompt 增补`);
+        lines.push(`    const injected = assembly.sections.map((s) => s.text || "").join("\\n\\n");`);
+        lines.push(`    const base = (event && typeof event.systemPrompt === "string") ? event.systemPrompt : "";`);
+        lines.push(`    return { systemPrompt: base + (base ? "\\n\\n" : "") + injected };`);
+        lines.push(`  });`);
+        lines.push('');
+      }
+    } else if (mapped) {
+      // 有映射但不可桥接：保留 stub
+      lines.push(`  // ── 事件 ${ev.event} → pi.${mapped.pi}（${mapped.note}；语义不直通，需人工移植）──`);
+      lines.push(`  pi.on(${JSON.stringify(mapped.pi)}, async (_event, _ctx) => {`);
+      lines.push(`    // 原 DSH 处理逻辑需人工移植（事件语义不 1:1）`);
       lines.push(`  });`);
       lines.push('');
     } else {
-      lines.push(`  // ⚠ 事件 ${ev.event} 无 pi 对应，已跳过（原逻辑见源文件）`);
+      lines.push(`  // ⚠ 事件 ${ev.event} 无 mcode/pi 对应，已跳过（能力在转换后丢失）`);
       lines.push('');
-      warnings.push(`事件 ${ev.event} 无 pi 对应，已跳过`);
     }
   }
 
   if (!tools.length && !events.length) {
-    lines.push(`  // ⚠ 未在源码中识别到 registerTool/defineTool/tools.register 或 ctx.on 调用。`);
+    lines.push(`  // ⚠ 未在源码中识别到 tools.register 或 ctx.on 调用。`);
     lines.push(`  // 原插件源码完整保留在 vendor/ 目录，请人工移植。`);
     lines.push('');
   }
@@ -423,7 +622,7 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
   lines.push('}');
   lines.push('');
 
-  const pkgName = `dsh-plugin-${slugify(base)}-bridge`;
+  const pkgName = `dsh-plugin-${slugify(sourcePluginName || base)}-bridge`;
   writeFileSafe(path.join(outDir, 'extension.js'), lines.join('\n'));
   writeFileSafe(path.join(outDir, 'typebox-shim.js'), typeboxShimCode());
   writeFileSafe(path.join(outDir, 'package.json'), JSON.stringify({
@@ -435,28 +634,37 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
     dependencies: { typebox: '*' },
     dshToMcode: { source: srcFile, sourceKind: 'dsh-plugin-source', generatedAt: new Date().toISOString() },
   }, null, 2) + '\n');
-  // 保留原源码作参考
+  // 保留原源码作 vendor 加载源
   fs.mkdirSync(path.join(outDir, 'vendor'), { recursive: true });
-  fs.copyFileSync(srcFile, path.join(outDir, 'vendor', path.basename(srcFile)));
+  // 用固定名 dsh-plugin.js 以便 mcp-server.js / extension.js 可以稳定 import
+  fs.copyFileSync(srcFile, path.join(outDir, 'vendor', 'dsh-plugin.js'));
   writeFileSafe(path.join(outDir, 'CONVERSION-REPORT.md'), [
     `# 转换报告：DSH 插件源码 → mcode 插件包`,
     '',
     `- 来源: ${srcFile}`,
+    `- 源 plugin name: ${sourcePluginName || '（未识别，使用文件名 ' + base + '）'}`,
     `- 生成时间: ${new Date().toISOString()}`,
     '',
     `## 工具（${tools.length}）`,
     '',
-    ...tools.map((t) => `- \`${t.name}\`${t.executeText ? '（执行函数已内联）' : '（execute 未提取，桩）'}${t.description ? '：' + t.description : ''}`),
+    ...tools.map((t) => `- \`${t.name}\`（execute 走 vendor 模拟 ctx 调用，闭包保留）${t.description ? '：' + t.description : ''}`),
     '',
     `## 事件（${events.length}）`,
     '',
-    ...events.map((e) => `- \`${e.event}\`${EVENT_MAP[e.event] ? ' → pi.' + EVENT_MAP[e.event].pi : '（无映射，跳过）'}`),
+    ...events.map((e) => `- \`${e.event}\`${EVENT_MAP[e.event] ? ' → pi.' + EVENT_MAP[e.event].pi : ' → ❌ 丢失（无 mcode/pi 对应）'}${e.event === 'session/event' ? '（仅 turn/end 子事件桥接；turn/start、tool/call、tool/result、user/message、assistant/message 等子事件不桥接）' : ''}`),
+    '',
+    `## 丢失能力`,
+    '',
+    ...(lostCapabilities.length
+      ? lostCapabilities.map((c) => `- ${c}`)
+      : ['（无）']),
     '',
     `## 产物`,
     '',
     ...(mcpPluginName
       ? [`- agent-plugins MCP 包：\`plugin.json\` + \`mcp.json\` + \`mcp-server.js\`（${mcpToolCount} 个 MCP 工具）→ 复制到 ~/.minimax/plugins/${mcpPluginName}/，MCode /plugins → Local 安装`]
       : []),
+    [`- vendor：原 DSH 插件源码 \`vendor/dsh-plugin.js\`（被 mcp-server.js / extension.js 加载）`],
     [`- pi extension：\`extension.js\` + \`typebox-shim.js\`（装到 ~/.pi/agent/extensions/ 或 pi settings extensions 列表）`],
     '',
     `## 警告`,
@@ -480,51 +688,79 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
 }
 
 // 工具注册型插件 → MCP stdio 服务器（newline JSON-RPC）
+// vendor 加载 + 模拟 ctx：原 DSH 插件的 execute 闭包完整保留（cfg / recall / formatRecall 等不变）
 function renderToolsMcpServer(tools, serverName, sourceBase) {
+  // MCP 广播名（sanitized）→ vendor 注册的原始工具名：MCP 客户端按广播名调用，
+  // 派发时必须还原原始名查 mockTools.registered（原名可含 - 等 MCP 广播不允许的字符）。
+  const nameMap = {};
   const toolDefs = tools.map((t) => {
     let inputSchema = { type: 'object', properties: {} };
-    try {
-      const parsed = jsLiteralToValue(t.parametersText);
-      if (parsed && typeof parsed === 'object') inputSchema = parsed;
-    } catch {
-      try {
-        const parsed = JSON.parse(t.parametersText);
-        if (parsed && typeof parsed === 'object') inputSchema = parsed;
-      } catch { /* 保持宽松 schema */ }
-    }
+    const norm = normalizeDshSchema(t.parametersText);
+    if (norm && typeof norm === 'object') inputSchema = norm;
+    const safeName = String(t.name).replace(/[^A-Za-z0-9_]/g, '_');
+    nameMap[safeName] = t.name;
     return {
-      name: String(t.name).replace(/[^A-Za-z0-9_]/g, '_'),
+      name: safeName,
       description: t.description || `由 DSH 插件「${sourceBase}」转换的工具（crossplug 桥接）`,
       inputSchema,
     };
   });
 
-  const impls = tools.map((t) => {
-    const name = String(t.name).replace(/[^A-Za-z0-9_]/g, '_');
-    if (!t.executeText) {
-      return `  ${JSON.stringify(name)}: async () => ${JSON.stringify('[桩] 原工具 execute 未提取到，需人工移植')},`;
-    }
-    return [
-      `  ${JSON.stringify(name)}: async (args, signal) => {`,
-      `    const raw = await (${normalizeFnText(t.executeText)}).call(null, args, { callId: "mcp", signal });`,
-      `    if (raw && typeof raw === "object" && Array.isArray(raw.content)) {`,
-      `      return raw.content.map((c) => (c && typeof c.text === "string" ? c.text : JSON.stringify(c))).join("\\n");`,
-      `    }`,
-      `    return typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);`,
-      `  },`,
-    ].join('\n');
-  });
-
+  // 不再内联 execute 字符串；用 mockTools.registered 派发到 vendor 加载的原 spec
   return `#!/usr/bin/env node
-// 由 crossplug 生成：把 DSH 插件（${sourceBase}）的工具注册转换为 MCP stdio 服务器。
-// 协议：newline-delimited JSON-RPC 2.0（initialize / tools/list / tools/call / ping）。
+// 由 crossplug 生成：把 DSH 插件（${sourceBase}）的工具注册桥接为 MCP stdio 服务器。
+// 协议：newline-delimited JSON-RPC 2.0（initialize / tools/list / tools/call / ping / notifications/*）。
+// 执行路径：vendor/dsh-plugin.js → mockCtx.tools.register → mockTools.registered → 本文件派发。
+// 闭包（cfg / recall / formatRecall 等）保留在原 apply() 作用域里。
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { dirname, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// 加载原 DSH 插件（ESM）
+const dshPlugin = await import(pathToFileURL(resolvePath(__dirname, "./vendor/dsh-plugin.js")).href);
+
+// 镜像块：与 convertPluginSource 生成的 extension.js 中的 mockTools/mockCtx 保持一致（改动需两侧同步）
+// DSH 工具注册表（apply() 触发后填充）
+const mockTools = {
+  registered: new Map(),
+  register(spec) {
+    this.registered.set(spec.name, spec);
+    return () => this.registered.delete(spec.name);
+  },
+};
+
+// 模拟 DSH ctx：tools 真注册；on() 记录 handler（不丢弃），供桥接 wrapper 调用
+const mockCtx = {
+  get(name) {
+    if (name === "tools") return mockTools;
+    if (name === "agents") return { currentInitiator: () => null };
+    return undefined;
+  },
+  _listeners: {},
+  on(event, handler) {
+    (this._listeners[event] || (this._listeners[event] = [])).push(handler);
+  },
+  effect(fn) { try { fn(); } catch {} },
+};
+
+// 触发原 DSH 插件 apply
+// ESM 命名空间对象：真实默认导出在 .default；要兼容：default 是函数 / default 是 { apply } / 直接是函数 / 直接是 { apply }
+try {
+  const target = (dshPlugin && dshPlugin.default) ? dshPlugin.default : dshPlugin;
+  if (typeof target === "function") target(mockCtx, {});
+  else if (target && typeof target.apply === "function") target.apply(mockCtx, {});
+  else throw new Error("vendor 没有 default 导出且无 apply 方法（既不是函数也不是带 apply 的对象）");
+} catch (err) {
+  process.stderr.write("[crossplug] vendor apply 抛错: " + (err && err.message ? err.message : err) + "\\n");
+}
 
 const TOOLS = ${JSON.stringify(toolDefs, null, 2)};
 
-const IMPLEMENTATIONS = {
-${impls.join('\n')}
-};
+// 广播名 → 原始注册名（名字含 - 等字符的工具经此还原）
+const NAME_MAP = ${JSON.stringify(nameMap, null, 2)};
 
 function respond(id, result) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
@@ -559,11 +795,33 @@ rl.on("line", async (line) => {
     } else if (method === "tools/call") {
       const name = params && params.name;
       const args = (params && params.arguments) || {};
-      const impl = IMPLEMENTATIONS[name];
-      if (!impl) return respondError(id, -32602, "unknown tool: " + name);
-      const signal = new AbortController().signal;
-      const text = await impl(args, signal);
-      respond(id, { content: [{ type: "text", text }] });
+      const originalName = NAME_MAP[name] || name;
+      const spec = mockTools.registered.get(originalName);
+      if (!spec || typeof spec.execute !== "function") {
+        return respondError(id, -32602, "unknown tool or tool not registered by vendor: " + name);
+      }
+      try {
+        // 第二参 exec 上下文：MCP 无 callId/signal，传 undefined 保持 DSH 工具契约（工具内可选链安全）
+        const raw = await spec.execute(args, { callId: undefined, signal: undefined });
+        let text;
+        if (spec.output && typeof spec.output.render === "function") {
+          const rendered = spec.output.render(args, raw);
+          if (Array.isArray(rendered)) {
+            text = rendered.map((c) => (c && typeof c.text === "string" ? c.text : JSON.stringify(c))).join("\\n");
+          } else {
+            text = JSON.stringify(rendered);
+          }
+        } else if (raw && typeof raw === "object" && typeof raw.text === "string") {
+          text = raw.text;
+        } else if (typeof raw === "string") {
+          text = raw;
+        } else {
+          text = JSON.stringify(raw, null, 2);
+        }
+        respond(id, { content: [{ type: "text", text: text || "（空结果）" }] });
+      } catch (err) {
+        respondError(id, -32603, "[crossplug] tool execute failed: " + (err && err.message ? err.message : String(err)));
+      }
     } else {
       respondError(id, -32601, "method not found: " + method);
     }
@@ -604,13 +862,6 @@ function sanitizeToolName(name) {
     .replace(/^_+|_+$/g, '') || 'search';
 }
 
-// 把方法简写/函数文本规范化为可作表达式使用的函数
-function normalizeFnText(text) {
-  const s = (text || '').trim();
-  if (/^async\s+[A-Za-z_$][\w$]*\s*\(/.test(s)) return 'async function' + s.slice('async'.length);
-  if (/^[A-Za-z_$][\w$]*\s*\(/.test(s)) return 'function ' + s;
-  return s;
-}
 
 function indentCode(code, pad) {
   return code

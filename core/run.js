@@ -164,7 +164,11 @@ function main() {
     } else if (cmd === 'install') {
       const side = a.flags.side;
       if (side === 'dsh') result = installDsh({ presetId: a.flags['preset-id'] || 'crossplug', force: !!a.flags.force });
-      else if (side === 'mcode') result = installMcode({ extDir: a.flags['ext-dir'] ? path.resolve(a.flags['ext-dir']) : undefined, force: !!a.flags.force });
+      else if (side === 'mcode') result = installMcode({
+        extDir: a.flags['ext-dir'] ? path.resolve(a.flags['ext-dir']) : undefined,
+        srcDir: a.flags.src ? path.resolve(a.flags.src) : undefined,
+        force: !!a.flags.force,
+      });
       else if (side === 'dsh-host') result = installDshHost({ profile: a.flags.profile, force: !!a.flags.force });
       else fail('install 需要 --side dsh|mcode|dsh-host');
     } else {

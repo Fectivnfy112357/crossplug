@@ -35,6 +35,15 @@ function locateExtension(dir) {
         const main = path.resolve(dir, pkg.main);
         if (fs.existsSync(main)) return { file: main, pkg };
       }
+      // pi 包格式：package.json 的 "pi": { "extensions": ["./src/index.ts"] } 声明扩展入口
+      // （见 pi 官方 docs/extensions.md "Package with dependencies"）
+      if (pkg.pi && Array.isArray(pkg.pi.extensions)) {
+        for (const entry of pkg.pi.extensions) {
+          if (typeof entry !== 'string') continue;
+          const f = path.resolve(dir, entry);
+          if (fs.existsSync(f)) return { file: f, pkg };
+        }
+      }
     } catch { /* 忽略坏 package.json */ }
   }
   for (const name of EXT_NAMES) {
@@ -205,7 +214,7 @@ function convert(extensionFile, outDir, opts = {}) {
     '',
     `- 运行时桥接器会把 pi 的 registerTool 映射为 DSH 工具注册（参数 schema 自动转换，输出为宽松 JSON）。`,
     `- registerCommand 映射为 DSH 斜杠命令（handler 包装为 CommandResult）。`,
-    `- pi 的 on()/registerShortcut/registerFlag/registerProvider/ui 目前为安全空操作，事件语义无法 1:1 对应。`,
+    `- 事件桥接：before_agent_start → system-prompt/assemble（1:1）；turn_end / turn_start / tool_call / tool_result / message_start / message_end → session/event 子事件（弱/只读转发；pi 的 block/结果改写能力不生效，详见 doc/event-mapping-questions.md）。`,
     `- 工具 execute 中引用的 pi 运行时 API（如 ctx.ui）由垫片提供最小实现，复杂交互需人工适配。`,
     '',
   ].join('\n') + '\n';
@@ -256,6 +265,8 @@ function piShim(ctx, log) {
       custom: () => { warnOnce('ctx.ui.custom 无 DSH 对应，已空操作'); return { render() {} }; },
     },
     session: {},
+    // 逆向事件桥接的 pi handler 收集桶（on() 对可桥接事件写入）
+    _piListeners: {},
   };
 
   const api = {
@@ -324,6 +335,29 @@ function piShim(ctx, log) {
     registerProvider: (p) => warnOnce('registerProvider 无 DSH 对应，已跳过: ' + JSON.stringify(p)),
     appendEntry: () => warnOnce('appendEntry 无 DSH 对应，已跳过'),
     on(event, handler) {
+      // 可逆向桥接的 pi 事件（对照 mcode-plugin-spec.md §5.2 / §15.3）：
+      //   before_agent_start → system-prompt/assemble（1:1）
+      //   turn_end → session/event(turn/end)（1:1）
+      //   turn_start → session/event(turn/start)（弱）
+      //   tool_call → session/event(tool/call)（只读转发；pi 的 block 能力 DSH 侧不存在）
+      //   tool_result → session/event(tool/result)（只读转发；pi 的结果改写能力 DSH 侧不存在）
+      //   message_start → session/event(user/message)（弱）
+      //   message_end → session/event(assistant/message)（弱）
+      // 其余事件：跳过并记日志（逻辑保留在 vendor 文件中）。
+      const BRIDGE_EVENTS = {
+        before_agent_start: 'system-prompt/assemble',
+        turn_end: 'session/event',
+        turn_start: 'session/event',
+        tool_call: 'session/event',
+        tool_result: 'session/event',
+        message_start: 'session/event',
+        message_end: 'session/event',
+      };
+      if (BRIDGE_EVENTS[event]) {
+        const list = shimCtx._piListeners[event] || (shimCtx._piListeners[event] = []);
+        list.push(handler);
+        return;
+      }
       warnOnce('pi 事件 ' + event + ' 无 1:1 DSH 事件，监听已跳过（逻辑保留在 vendor 文件中）');
     },
   };
@@ -341,9 +375,79 @@ export default {
         log('vendor/${vendorFileName} 没有默认导出工厂，无法桥接');
         return;
       }
-      const { api, registered } = piShim(ctx, log);
+      const { api, registered, shimCtx } = piShim(ctx, log);
       await factory(api);
       log('桥接完成，注册了: ' + (registered.length ? registered.join(', ') : '（无）'));
+
+      // ── 逆向事件桥接：pi 事件 → DSH 事件 ──
+      // 1:1：before_agent_start → system-prompt/assemble（DSH host 平面每会话首轮组装，
+      //   handler(assembly, context, next)，assembly.sections.push({ name, text }) 注入段落）。
+      // 弱/只读：turn_end / turn_start / tool_call / tool_result / message_start / message_end
+      //   → session/event（DSH handler(session, event) 按 event.type 过滤，payload 在 event.data；
+      //   KNOWN_SESSION_EVENT_TYPES：turn/end、turn/start、tool/call、tool/result、
+      //   user/message、assistant/message）。pi 的 block（tool_call）与结果改写（tool_result）
+      //   能力在 DSH 侧不存在——只读转发，返回值忽略。
+      // 仅当 ctx 提供 on()（宿主组合/测试 mock 可能没有）且收集到 handler 时注册。
+      const piListeners = shimCtx._piListeners || {};
+      if (ctx && typeof ctx.on === 'function') {
+        if (piListeners['before_agent_start'] && piListeners['before_agent_start'].length) {
+          try {
+            ctx.on('system-prompt/assemble', async (assembly, _context, _next) => {
+              for (const handler of piListeners['before_agent_start']) {
+                try {
+                  const r = await handler({ systemPrompt: '' }, shimCtx);
+                  if (r && typeof r.systemPrompt === 'string' && r.systemPrompt.length) {
+                    assembly.sections.push({ name: 'mcode-bridge:' + ${JSON.stringify(presetId)}, text: r.systemPrompt });
+                  }
+                } catch (e) {
+                  log('before_agent_start handler 抛错: ' + (e && e.message ? e.message : String(e)));
+                }
+              }
+            });
+            log('事件桥接: before_agent_start → system-prompt/assemble');
+          } catch (e) {
+            log('system-prompt/assemble 桥接注册失败: ' + (e && e.message ? e.message : String(e)));
+          }
+        }
+        const hasSessionEvent = ['turn_end', 'turn_start', 'tool_call', 'tool_result', 'message_start', 'message_end']
+          .some((k) => piListeners[k] && piListeners[k].length);
+        if (hasSessionEvent) {
+          try {
+            ctx.on('session/event', async (session, event) => {
+              const type = event && event.type;
+              const data = event && event.data !== undefined ? event.data : event;
+              const fire = async (key, ev) => {
+                for (const handler of (piListeners[key] || [])) {
+                  try { await handler(ev, shimCtx); }
+                  catch (e) { log(key + ' handler 抛错: ' + (e && e.message ? e.message : String(e))); }
+                }
+              };
+              if (type === 'turn/end') {
+                await fire('turn_end', { turnIndex: data.turn !== undefined ? data.turn : 0, toolResults: [], message: undefined });
+              } else if (type === 'turn/start') {
+                await fire('turn_start', { turnIndex: data.turn !== undefined ? data.turn : 0 });
+              } else if (type === 'tool/call') {
+                // DSH arguments 是模型原始 JSON 字符串；pi 侧 event.input 为解析后对象（形状为桥接推测，见 doc/event-mapping-questions.md）
+                let args = data.arguments;
+                if (typeof args === 'string') { try { args = JSON.parse(args); } catch { /* 保留原文 */ } }
+                await fire('tool_call', { toolCallId: data.callId, toolName: data.name, args, input: args });
+              } else if (type === 'tool/result') {
+                // DSH tool/result payload 无 callId/name（{turn, step, message, error?, meta?}）——
+                // 尝试从 message 内嵌字段回溯，取不到则 undefined（见 doc/event-mapping-questions.md Q4）
+                const msg = data.message || {};
+                await fire('tool_result', { toolCallId: msg.callId, toolName: msg.name, result: msg });
+              } else if (type === 'user/message') {
+                await fire('message_start', { message: data, role: 'user' });
+              } else if (type === 'assistant/message') {
+                await fire('message_end', { message: data.message, role: 'assistant' });
+              }
+            });
+            log('事件桥接: session/event ← turn_end/turn_start/tool_call/tool_result/message_start/message_end');
+          } catch (e) {
+            log('session/event 桥接注册失败: ' + (e && e.message ? e.message : String(e)));
+          }
+        }
+      }
     } catch (e) {
       log('桥接失败: ' + (e && e.message ? e.stack || e.message : String(e)));
     }

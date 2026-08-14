@@ -47,9 +47,10 @@ function jsonSchemaToTypeboxCode(node, indent = '') {
     }
     case 'string': {
       if (node.enum && node.enum.length) {
-        const branches = node.enum.map((e) => `Type.Literal(${jsLiteral(e)})`).join(', ');
-        const inner = `Type.Union([${branches}])`;
-        return optText ? `Type.Union([${branches}], ${optText})` : inner;
+        // mcode-plugin-spec.md §6.2：字符串枚举必须用 StringEnum（Type.Union/Literal
+        // 的字符串枚举在 Google API 不工作）。typebox-shim.js 提供 Type.StringEnum。
+        const enumText = `[${node.enum.map((e) => jsLiteral(e)).join(', ')}]`;
+        return optText ? `Type.StringEnum(${enumText}, ${optText})` : `Type.StringEnum(${enumText})`;
       }
       return `Type.String(${optText})`;
     }
@@ -166,6 +167,7 @@ function typeboxShimCode() {
     '  Literal: (value) => kind("Literal", { const: value }),',
     '  Union: (anyOf) => kind("Union", { anyOf }),',
     '  Optional: (inner) => kind("Optional", { anyOf: [inner] }),',
+    '  StringEnum: (values, options = {}) => kind("String", { anyOf: (values || []).map((v) => ({ const: v })), ...(options && options.description ? { description: options.description } : {}) }),',
     '  Record: (key, value) => kind("Object", { properties: {}, additionalProperties: true }),',
     '};',
     '',
@@ -200,7 +202,16 @@ function tbToJsonSchema(schema) {
     case 'Optional':
       if (Array.isArray(schema.anyOf) && schema.anyOf.length) return tbToJsonSchema(schema.anyOf[0]);
       return { type: 'object' };
-    case 'String': out.type = 'string'; return out;
+    case 'String': {
+      out.type = 'string';
+      // StringEnum(values) 在垫片里展开为 { type: 'String', anyOf: [{ const: v }] }：
+      // 提取 const 列表作为 JSON Schema enum，保持枚举参数语义（mcode-plugin-spec.md §6.2）。
+      if (Array.isArray(schema.anyOf) && schema.anyOf.length) {
+        const literals = schema.anyOf.filter((b) => b && b.const !== undefined).map((b) => b.const);
+        if (literals.length) out.enum = literals;
+      }
+      return out;
+    }
     case 'Number': out.type = 'number'; return out;
     case 'Integer': out.type = 'integer'; return out;
     case 'Boolean': out.type = 'boolean'; return out;
