@@ -16,7 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const dsh2mcode = require('./dsh2mcode.js');
 const mcode2dsh = require('./mcode2dsh.js');
-const { installDsh, installMcode, dshHome, minimaxHome, piHome } = require('./install.js');
+const { installDsh, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome } = require('./install.js');
 
 function fail(message) {
   process.stderr.write('错误: ' + message + '\n');
@@ -144,6 +144,12 @@ function main() {
       const out = a.flags.out || defaultOutDir(src, 'mcode');
       result = dsh2mcode.convert(path.resolve(src), path.resolve(out));
       result.ok = true;
+      // 输出落在 ~/.minimax/plugins/ 下时：把包内技能自动注册为用户技能（斜杠命令可用）
+      const outAbs = path.resolve(out);
+      const mmPlugins = path.join(minimaxHome(), 'plugins');
+      if (outAbs === mmPlugins || outAbs.startsWith(mmPlugins + path.sep)) {
+        result.skillCommands = registerPluginSkills(outAbs);
+      }
     } else if (cmd === 'mcode2dsh') {
       const src = a.positional[0];
       if (!src) fail('mcode2dsh 需要输入路径（extension 文件或插件包目录）');

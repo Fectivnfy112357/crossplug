@@ -26,6 +26,19 @@ node "<插件目录>/core/run.js" list --side dsh|mcode
   或 pi extension 文件。输出为自包含的 DSH agent preset（复制到 `~/.dsh/.agent-presets/<id>/` 后重启 DSH 会话即可）。
 - **list**：列出两侧插件（DSH: `~/.dsh/.agent-presets` + 部署自带；mcode: `~/.minimax/plugins` + `~/.pi/agent/extensions`）。
 
+## 触发方式
+
+两种方式任选：
+
+1. **斜杠命令**：`/convert-plugin dsh2mcode <源路径> [--out <目录>]`（或 mcode2dsh / list）。
+   转换器安装时会把本技能注册为 MiniMax Code 用户技能（`~/.minimax/skills/convert-plugin/`），
+   因此 `/convert-plugin` 直接可用；输入后 Agent 加载本技能并按参数执行。
+2. **自然语言**：直接说「把 xxx 转成 mcode 插件」，Agent 会加载本技能执行。
+
+> 说明：MiniMax Code 会把用户技能目录（`~/.minimax/skills/`）中的每个技能自动注册为
+> 斜杠命令（`/技能名`）。转换出的插件技能也会在安装到 `~/.minimax/plugins/` 时自动注册。
+> 注意 `/convert-dsh` 等命令仅存在于独立 pi CLI（MCode 不加载 pi extension）。
+
 ## 注意事项
 
 - 转换是"脚手架 + 映射"：DSH 的工具行无法自动变成 MCode 插件工具（MCode 插件承载 skills/MCP/apps），

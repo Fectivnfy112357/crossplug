@@ -36,14 +36,21 @@ node bin/convert.mjs list
 
 ### 在 MiniMax Code 里用
 1. 安装后打开 `/plugins` → **Local** 标签页 → 找到 **crossplug** → 按 Enter 安装/启用（Ctrl+R 刷新）。
-2. 对话中直接说"用 convert-plugin 技能把 xxx 转成 mcode 插件"，或手动执行：
+2. 转换能力通过技能暴露，两种触发方式：
+   - **斜杠命令**：`/convert-plugin dsh2mcode <源路径> [--out <目录>]`（安装时已注册为用户技能）
+   - **自然语言**：「把 xxx 转成 mcode 插件」
+
+> **技能即命令**：MiniMax Code 会把 `~/.minimax/skills/` 下的每个技能自动注册为斜杠命令
+> （`/技能名`）。crossplug 转换出的插件装到 `~/.minimax/plugins/` 时，其技能会**自动注册**
+> 到用户技能目录，所以转换结果立刻获得斜杠命令（如 `/convert-plugin`、`/search-notes`）。
+> `~/.minimax/plugins/crossplug/` 的 `core/run.js` 也可直接手动执行（见下）。
 
 ```
 node "<插件目录>/core/run.js" dsh2mcode <DSH preset目录|插件源码文件> [--out <目录>]
 node "<插件目录>/core/run.js" mcode2dsh <MCode插件包目录|pi extension文件> [--out <目录>]
 ```
 
-（pi extension 方式另提供 `/convert-dsh` / `/convert-mcode` / `/convert-list` 命令。）
+（pi extension 方式另提供 `/convert-dsh` / `/convert-mcode` / `/convert-list` 命令，仅独立 pi CLI 有效——MiniMax Code 不加载 pi extension。）
 
 ---
 

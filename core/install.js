@@ -119,4 +119,27 @@ function installMcode(opts = {}) {
   };
 }
 
-module.exports = { installDsh, installMcode, dshHome, minimaxHome, piHome };
+// 把插件包内的 skills/ 注册为 MiniMax Code 用户技能（~/.minimax/skills/<name>/），
+// 使 /技能名 作为斜杠命令可用（MCode 会把 skill 命令作为消息交给 agent 执行）。
+function registerPluginSkills(pluginDir) {
+  const skillsSrc = path.join(pluginDir, 'skills');
+  if (!fs.existsSync(skillsSrc)) return { registered: [], skipped: [] };
+  const userSkills = path.join(minimaxHome(), 'skills');
+  fs.mkdirSync(userSkills, { recursive: true });
+  const registered = [];
+  const skipped = [];
+  for (const child of fs.readdirSync(skillsSrc, { withFileTypes: true })) {
+    if (!child.isDirectory()) continue;
+    const name = String(child.name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || child.name;
+    const target = path.join(userSkills, name);
+    if (fs.existsSync(target)) {
+      skipped.push(name);
+      continue;
+    }
+    copyDir(path.join(skillsSrc, child.name), target);
+    registered.push(name);
+  }
+  return { registered, skipped };
+}
+
+module.exports = { installDsh, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome };
