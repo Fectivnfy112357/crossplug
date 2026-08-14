@@ -5,7 +5,7 @@
 //   node core/run.js dsh2mcode <src> [--out <dir>] [--json]
 //   node core/run.js mcode2dsh <src> [--out <dir>] [--json]
 //   node core/run.js list --side <dsh|mcode> [--json]
-//   node core/run.js install --side <dsh|mcode> [--force] [--preset-id <id>] [--ext-dir <dir>] [--json]
+//   node core/run.js install --side <dsh|mcode|dsh-host> [--force] [--preset-id <id>] [--ext-dir <dir>] [--profile <web|cc-tui|headless>] [--json]
 //
 // 输出：人类可读文本或 --json 的 JSON 对象（供适配器解析）。
 
@@ -16,7 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const dsh2mcode = require('./dsh2mcode.js');
 const mcode2dsh = require('./mcode2dsh.js');
-const { installDsh, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome } = require('./install.js');
+const { installDsh, installDshHost, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome } = require('./install.js');
 
 function fail(message) {
   process.stderr.write('错误: ' + message + '\n');
@@ -165,7 +165,8 @@ function main() {
       const side = a.flags.side;
       if (side === 'dsh') result = installDsh({ presetId: a.flags['preset-id'] || 'crossplug', force: !!a.flags.force });
       else if (side === 'mcode') result = installMcode({ extDir: a.flags['ext-dir'] ? path.resolve(a.flags['ext-dir']) : undefined, force: !!a.flags.force });
-      else fail('install 需要 --side dsh|mcode');
+      else if (side === 'dsh-host') result = installDshHost({ profile: a.flags.profile, force: !!a.flags.force });
+      else fail('install 需要 --side dsh|mcode|dsh-host');
     } else {
       fail('未知命令: ' + cmd + '\n\n' + usage());
     }
@@ -193,10 +194,12 @@ function render(r) {
     return lines.join('\n');
   }
   if (r.side !== undefined) {
-    lines.push(`✔ 已安装到 ${r.side === 'dsh' ? 'DSH' : 'mcode'}:`);
+    const label = r.side === 'dsh' ? 'DSH' : r.side === 'dsh-host' ? 'DSH(宿主组合)' : 'mcode';
+    lines.push(`✔ 已安装到 ${label}:`);
     for (const f of r.files) lines.push(`  - ${f}`);
     lines.push(`  目录: ${r.target || r.extDir}`);
     if (r.settingsFile) lines.push(`  settings: ${r.settingsFile}`);
+    if (r.patchFile) lines.push(`  patch: ${r.patchFile}（${r.patchAction}）`);
     lines.push(`  下一步: ${r.next}`);
     return lines.join('\n');
   }
@@ -221,7 +224,7 @@ function usage() {
   node core/run.js dsh2mcode <preset目录|插件源码文件> [--out <dir>]
   node core/run.js mcode2dsh <extension文件|插件包目录> [--out <dir>]
   node core/run.js list --side dsh|mcode
-  node core/run.js install --side dsh|mcode [--force] [--preset-id <id>] [--ext-dir <dir>]
+  node core/run.js install --side dsh|mcode|dsh-host [--force] [--preset-id <id>] [--ext-dir <dir>] [--profile <web|cc-tui|headless>]
   node core/run.js version
 
 所有命令支持 --json 输出（供插件/脚本调用）。

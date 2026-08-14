@@ -4,7 +4,7 @@
 //   node bin/convert.mjs dsh2mcode <src> [--out <dir>] [--install <dsh|mcode>]
 //   node bin/convert.mjs mcode2dsh <src> [--out <dir>] [--install <dsh>]
 //   node bin/convert.mjs list [dsh|mcode]
-//   node bin/convert.mjs install [dsh|mcode] [--force]
+//   node bin/convert.mjs install [dsh|mcode|dsh-host] [--force] [--profile <web|cc-tui|headless>]
 //
 // 等价于调用 core/run.js，只是输出更友好并支持 --install 一步到位。
 
@@ -48,7 +48,7 @@ function usage() {
   convert dsh2mcode <DSH preset目录|插件源码文件> [--out <dir>] [--install mcode|dsh]
   convert mcode2dsh <pi extension文件|插件包目录> [--out <dir>] [--install dsh]
   convert list [dsh|mcode]
-  convert install [dsh|mcode] [--force]
+  convert install [dsh|mcode|dsh-host] [--force] [--profile <web|cc-tui|headless>]
 
 示例:
   convert dsh2mcode ~/.dsh/.agent-presets/my-preset --install mcode
@@ -85,10 +85,12 @@ function printInstall(r) {
     return;
   }
   const d = r.data;
-  console.log(B.ok(`✔ 已安装到 ${d.side === 'dsh' ? 'DSH' : 'mcode'}`));
+  const label = d.side === 'dsh' ? 'DSH' : d.side === 'dsh-host' ? 'DSH(宿主组合)' : 'mcode';
+  console.log(B.ok(`✔ 已安装到 ${label}`));
   for (const f of d.files) console.log('  - ' + f);
   console.log('  目录: ' + B.dim(d.target || d.extDir));
   if (d.settingsFile) console.log('  settings: ' + B.dim(d.settingsFile));
+  if (d.patchFile) console.log('  patch: ' + B.dim(d.patchFile) + `（${d.patchAction}）`);
   console.log('  下一步: ' + B.dim(d.next));
 }
 
@@ -154,8 +156,12 @@ try {
   } else if (cmd === 'install') {
     const side = rest[0] || 'both';
     const force = rest.includes('--force');
+    const profileIdx = rest.indexOf('--profile');
+    const profile = profileIdx >= 0 ? rest[profileIdx + 1] : undefined;
     for (const s of side === 'both' ? ['dsh', 'mcode'] : [side]) {
-      const r = runCore(['install', '--side', s, ...(force ? ['--force'] : [])]);
+      const args = ['install', '--side', s, ...(force ? ['--force'] : [])];
+      if (profile) args.push('--profile', profile);
+      const r = runCore(args);
       printInstall(r);
     }
   } else {

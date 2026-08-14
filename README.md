@@ -18,7 +18,9 @@
 
 ```bash
 # 转换器本身安装到两侧
-node bin/convert.mjs install dsh       # → ~/.dsh/.agent-presets/crossplug/
+node bin/convert.mjs install dsh       # → ~/.dsh/.agent-presets/crossplug/（agent preset）
+node bin/convert.mjs install dsh-host  # → ~/.dsh/profiles/<profile>/plugins/dsh-crossplug/（宿主组合插件，推荐）
+                                       #   + 在 profile 的 cordis.patch.yml 挂载，重启 DSH 后所有会话可用
 node bin/convert.mjs install mcode     # → ~/.minimax/plugins/crossplug/（MCode 插件）
                                        # + ~/.pi/agent/extensions/crossplug/（pi extension）
 
@@ -33,6 +35,9 @@ node bin/convert.mjs list
 ### 在 DSH 里用（当前会话）
 可加载动态插件（`convert_plugin` / `convert_list` 工具）；
 或安装 `crossplug` preset 后重启会话，在启动器中选择该 preset。
+**推荐**：`node bin/convert.mjs install dsh-host` 装为宿主组合插件（源码见
+`adapters/dsh-host/`），重启 DSH 进程后 `convert_plugin` / `convert_list` 常驻，
+所有会话可用，不依赖预设。
 
 ### 在 MiniMax Code 里用
 1. 安装后打开 `/plugins` → **Local** 标签页 → 找到 **crossplug** → 按 Enter 安装/启用（Ctrl+R 刷新）。

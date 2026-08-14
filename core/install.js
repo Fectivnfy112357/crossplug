@@ -119,6 +119,77 @@ function installMcode(opts = {}) {
   };
 }
 
+// ── 安装到 DSH 宿主组合：~/.dsh/profiles/<profile>/plugins/dsh-crossplug/ ──
+//
+// 与 installDsh（装 agent preset）不同，这是把转换桥作为**宿主组合插件**
+// 安装：插件随 DSH 进程启动常驻，所有会话可用，不依赖预设。
+// 安装源：adapters/dsh-host/（lib/index.js + package.json + README.md）
+//          + 项目 core/（转换引擎）→ 目标 plugins/dsh-crossplug/。
+// 挂载：在 profile 的 cordis.patch.yml 追加 insert 行（幂等）。
+
+const HOST_PLUGIN_ID = 'dsh-crossplug';
+const HOST_PATCH_BLOCK =
+  '\n' +
+  '# ── DSH ↔ mcode 插件转换桥 (dsh-crossplug) ─────────────────────────────────\n' +
+  '# 宿主组合插件：convert_plugin / convert_list 工具常驻，所有会话可用，\n' +
+  '# 不依赖任何 agent preset。由 crossplug 项目安装：node core/run.js install --side dsh-host\n' +
+  '- insert:\n' +
+  '    - id: dsh-crossplug\n' +
+  "      name: './plugins/dsh-crossplug/lib/index.js'\n";
+
+function installDshHost(opts = {}) {
+  const profile = opts.profile || 'web';
+  const profileDir = path.join(dshHome(), 'profiles', profile);
+  if (!fs.existsSync(profileDir)) {
+    throw new Error(`DSH profile 不存在: ${profileDir}（可选 --profile <web|cc-tui|headless>）`);
+  }
+  const src = path.join(ADAPTERS_DIR, 'dsh-host');
+  if (!fs.existsSync(path.join(src, 'lib', 'index.js'))) {
+    throw new Error(`宿主插件适配器缺失: ${path.join(src, 'lib', 'index.js')}`);
+  }
+  const target = path.join(profileDir, 'plugins', HOST_PLUGIN_ID);
+  if (fs.existsSync(target) && !opts.force) {
+    throw new Error(`目标已存在（使用 --force 覆盖）: ${target}`);
+  }
+
+  fs.rmSync(target, { recursive: true, force: true });
+  fs.mkdirSync(target, { recursive: true });
+  for (const f of ['package.json', 'README.md']) {
+    const s = path.join(src, f);
+    if (fs.existsSync(s)) fs.copyFileSync(s, path.join(target, f));
+  }
+  copyDir(path.join(src, 'lib'), path.join(target, 'lib'));
+  copyDir(CORE_DIR, path.join(target, 'core'));
+  // 插件主体是 ESM（"type": "module"），core/ 是 CommonJS：就近声明隔离。
+  fs.writeFileSync(
+    path.join(target, 'core', 'package.json'),
+    '{\n  "name": "dsh-crossplug-core",\n  "private": true,\n  "type": "commonjs"\n}\n',
+    'utf8',
+  );
+
+  // patch 层：追加挂载行（幂等）
+  const patchFile = path.join(profileDir, 'cordis.patch.yml');
+  let patchText = '';
+  if (fs.existsSync(patchFile)) patchText = fs.readFileSync(patchFile, 'utf8');
+  let patchAction = 'already-present';
+  if (!patchText.includes(HOST_PLUGIN_ID)) {
+    const header = patchText.length > 0 && !patchText.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(patchFile, header + HOST_PATCH_BLOCK, 'utf8');
+    patchAction = 'appended';
+  }
+
+  return {
+    ok: true,
+    side: 'dsh-host',
+    profile,
+    target,
+    patchFile,
+    patchAction,
+    files: ['package.json', 'lib/index.js', 'core/', 'core/package.json', 'README.md'],
+    next: '重启 DSH 进程后生效：所有会话获得 convert_plugin / convert_list 工具（插件列表可见 dsh-crossplug）。',
+  };
+}
+
 // 把插件包内的 skills/ 注册为 MiniMax Code 用户技能（~/.minimax/skills/<name>/），
 // 使 /技能名 作为斜杠命令可用（MCode 会把 skill 命令作为消息交给 agent 执行）。
 function registerPluginSkills(pluginDir) {
@@ -142,4 +213,4 @@ function registerPluginSkills(pluginDir) {
   return { registered, skipped };
 }
 
-module.exports = { installDsh, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome };
+module.exports = { installDsh, installDshHost, installMcode, registerPluginSkills, dshHome, minimaxHome, piHome };
