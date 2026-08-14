@@ -76,7 +76,9 @@ function installMcode(opts = {}) {
   const isFromConvert = !!(srcDir && fs.existsSync(srcDir));
   const extName = opts.extName || (isFromConvert ? (readPluginNameFromDir(srcDir) || 'converted-plugin') : 'crossplug');
   const srcExt = isFromConvert ? srcDir : path.join(ADAPTERS_DIR, 'mcode');
-  if (!fs.existsSync(path.join(srcExt, 'extension.js'))) {
+  // extension.js 仅对 crossplug 自身适配器必需；转换产物（含社区结构包：
+  // plugin.json + README + LICENSE + skills/，无 extension.js）允许缺失，pi 端安装自动跳过。
+  if (!isFromConvert && !fs.existsSync(path.join(srcExt, 'extension.js'))) {
     throw new Error(`适配器缺失: ${path.join(srcExt, 'extension.js')}`);
   }
   const installed = [];
