@@ -324,6 +324,31 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
     }
   }
 
+  // ── 若提取到工具：同时生成 agent-plugins MCP 包（MCode /plugins 可直接安装）──
+  let mcpPluginName;
+  let mcpToolCount = 0;
+  if (tools.length > 0) {
+    mcpPluginName = makePluginName(base.replace(/^dsh-/, '') || base, base);
+    const serverName = sanitizeToolName(mcpPluginName) || 'tools';
+    writeFileSafe(path.join(outDir, 'plugin.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+      name: mcpPluginName,
+      version: '0.1.0',
+      description: `由 DSH 插件「${base}」转换：提供 ${tools.length} 个 MCP 工具（${tools.map((t) => t.name).join('、')}）。`,
+      author: { name: 'crossplug' },
+      keywords: ['dsh', 'converted', 'mcp'],
+      extensions: { crossplug: { source: srcFile, sourceKind: 'dsh-plugin-tools', generatedAt: new Date().toISOString() } },
+    }, null, 2) + '\n');
+    writeFileSafe(path.join(outDir, 'mcp.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+      mcpServers: {
+        [serverName]: { type: 'stdio', command: 'node', args: ['./mcp-server.js'] },
+      },
+    }, null, 2) + '\n');
+    writeFileSafe(path.join(outDir, 'mcp-server.js'), renderToolsMcpServer(tools, serverName, base));
+    mcpToolCount = tools.length;
+  }
+
   // ── 生成 extension.js ──
   const lines = [];
   lines.push('// 由 DSH 插件源码转换生成 — 源: ' + srcFile);
@@ -414,7 +439,7 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
   fs.mkdirSync(path.join(outDir, 'vendor'), { recursive: true });
   fs.copyFileSync(srcFile, path.join(outDir, 'vendor', path.basename(srcFile)));
   writeFileSafe(path.join(outDir, 'CONVERSION-REPORT.md'), [
-    `# 转换报告：DSH 插件源码 → pi extension`,
+    `# 转换报告：DSH 插件源码 → mcode 插件包`,
     '',
     `- 来源: ${srcFile}`,
     `- 生成时间: ${new Date().toISOString()}`,
@@ -427,6 +452,13 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
     '',
     ...events.map((e) => `- \`${e.event}\`${EVENT_MAP[e.event] ? ' → pi.' + EVENT_MAP[e.event].pi : '（无映射，跳过）'}`),
     '',
+    `## 产物`,
+    '',
+    ...(mcpPluginName
+      ? [`- agent-plugins MCP 包：\`plugin.json\` + \`mcp.json\` + \`mcp-server.js\`（${mcpToolCount} 个 MCP 工具）→ 复制到 ~/.minimax/plugins/${mcpPluginName}/，MCode /plugins → Local 安装`]
+      : []),
+    [`- pi extension：\`extension.js\` + \`typebox-shim.js\`（装到 ~/.pi/agent/extensions/ 或 pi settings extensions 列表）`],
+    '',
     `## 警告`,
     '',
     ...(warnings.length ? warnings.map((w) => `- ${w}`) : ['（无）']),
@@ -438,11 +470,108 @@ function convertPluginSource(srcFile, outDir, opts = {}) {
     source: srcFile,
     out: outDir,
     packageName: pkgName,
+    mcpPluginName: mcpPluginName || undefined,
+    mcpTools: mcpToolCount,
     tools: tools.length,
     events: events.length,
     warnings: warnings.length,
     reportFile: path.join(outDir, 'CONVERSION-REPORT.md'),
   };
+}
+
+// 工具注册型插件 → MCP stdio 服务器（newline JSON-RPC）
+function renderToolsMcpServer(tools, serverName, sourceBase) {
+  const toolDefs = tools.map((t) => {
+    let inputSchema = { type: 'object', properties: {} };
+    try {
+      const parsed = jsLiteralToValue(t.parametersText);
+      if (parsed && typeof parsed === 'object') inputSchema = parsed;
+    } catch {
+      try {
+        const parsed = JSON.parse(t.parametersText);
+        if (parsed && typeof parsed === 'object') inputSchema = parsed;
+      } catch { /* 保持宽松 schema */ }
+    }
+    return {
+      name: String(t.name).replace(/[^A-Za-z0-9_]/g, '_'),
+      description: t.description || `由 DSH 插件「${sourceBase}」转换的工具（crossplug 桥接）`,
+      inputSchema,
+    };
+  });
+
+  const impls = tools.map((t) => {
+    const name = String(t.name).replace(/[^A-Za-z0-9_]/g, '_');
+    if (!t.executeText) {
+      return `  ${JSON.stringify(name)}: async () => ${JSON.stringify('[桩] 原工具 execute 未提取到，需人工移植')},`;
+    }
+    return [
+      `  ${JSON.stringify(name)}: async (args, signal) => {`,
+      `    const raw = await (${normalizeFnText(t.executeText)}).call(null, args, { callId: "mcp", signal });`,
+      `    if (raw && typeof raw === "object" && Array.isArray(raw.content)) {`,
+      `      return raw.content.map((c) => (c && typeof c.text === "string" ? c.text : JSON.stringify(c))).join("\\n");`,
+      `    }`,
+      `    return typeof raw === "string" ? raw : JSON.stringify(raw, null, 2);`,
+      `  },`,
+    ].join('\n');
+  });
+
+  return `#!/usr/bin/env node
+// 由 crossplug 生成：把 DSH 插件（${sourceBase}）的工具注册转换为 MCP stdio 服务器。
+// 协议：newline-delimited JSON-RPC 2.0（initialize / tools/list / tools/call / ping）。
+import { createInterface } from "node:readline";
+
+const TOOLS = ${JSON.stringify(toolDefs, null, 2)};
+
+const IMPLEMENTATIONS = {
+${impls.join('\n')}
+};
+
+function respond(id, result) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+}
+function respondError(id, code, message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }) + "\\n");
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const { id, method, params } = msg;
+  try {
+    if (method === "initialize") {
+      respond(id, {
+        protocolVersion: (params && params.protocolVersion) || "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "crossplug-${serverName}", version: "1.0.0" },
+      });
+    } else if (method === "notifications/initialized" || method === "notifications/cancelled") {
+      // 通知类：无需回复
+    } else if (method === "ping") {
+      respond(id, {});
+    } else if (method === "tools/list") {
+      respond(id, { tools: TOOLS });
+    } else if (method === "tools/call") {
+      const name = params && params.name;
+      const args = (params && params.arguments) || {};
+      const impl = IMPLEMENTATIONS[name];
+      if (!impl) return respondError(id, -32602, "unknown tool: " + name);
+      const signal = new AbortController().signal;
+      const text = await impl(args, signal);
+      respond(id, { content: [{ type: "text", text }] });
+    } else {
+      respondError(id, -32601, "method not found: " + method);
+    }
+  } catch (e) {
+    respondError(id, -32603, String(e && e.message ? e.message : e));
+  }
+});
+`;
 }
 
 // 向上查找源插件的 package.json，取其 name
