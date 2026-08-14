@@ -229,9 +229,9 @@ function usage() {
 
 用法:
   node core/run.js dsh2mcode <preset目录|插件源码文件> [--out <dir>]
-  node core/run.js mcode2dsh <extension文件|插件包目录> [--out <dir>]
+  node core/run.js mcode2dsh <extension文件|插件包目录> [--out <dir>] [--host]
   node core/run.js list --side dsh|mcode
-  node core/run.js install --side dsh|mcode|dsh-host [--force] [--preset-id <id>] [--ext-dir <dir>] [--profile <web|cc-tui|headless>]
+  node core/run.js install --side dsh|mcode|dsh-host [--force] [--preset-id <id>] [--ext-dir <dir>] [--profile <web|cc-tui|headless>] [--src <host转换产物目录>]
   node core/run.js version
 
 所有命令支持 --json 输出（供插件/脚本调用）。

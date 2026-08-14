@@ -46,9 +46,9 @@ function usage() {
 
 用法:
   convert dsh2mcode <DSH preset目录|插件源码文件> [--out <dir>] [--install mcode|dsh]
-  convert mcode2dsh <pi extension文件|插件包目录> [--out <dir>] [--install dsh]
+  convert mcode2dsh <pi extension文件|插件包目录> [--out <dir>] [--host] [--install dsh|dsh-host]
   convert list [dsh|mcode]
-  convert install [dsh|mcode|dsh-host] [--force] [--profile <web|cc-tui|headless>]
+  convert install [dsh|mcode|dsh-host] [--force] [--profile <web|cc-tui|headless>] [--src <host转换产物目录>]
 
 示例:
   convert dsh2mcode ~/.dsh/.agent-presets/my-preset --install mcode
@@ -130,6 +130,8 @@ try {
     const installSide = installIdx >= 0 ? rest[installIdx + 1] : undefined;
     const coreArgs = [cmd, src];
     if (out) coreArgs.push('--out', out);
+    // mcode2dsh --host：输出宿主组合插件（普通插件，所有会话可用）
+    if (cmd === 'mcode2dsh' && rest.includes('--host')) coreArgs.push('--host');
     const r = runCore(coreArgs);
     if (printConversion(r) && installSide) {
       // 把转换产物的实际输出目录传给 install（让 install 装这个目录而不是 crossplug 自身）
